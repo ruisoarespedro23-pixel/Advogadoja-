@@ -1,0 +1,3440 @@
+<!DOCTYPE html>
+<html lang="pt-AO">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Advogado Já - Rede Jurídica de Angola</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            serif: ['Playfair Display', 'Georgia', 'serif']
+          },
+          colors: {
+            navy: {
+              DEFAULT: '#4A0E17',
+              dark: '#1A1617',
+              light: '#6B1422'
+            },
+            gold: {
+              DEFAULT: '#C89B3C',
+              light: '#DFB656',
+              dark: '#9A7221'
+            },
+            parchment: {
+              DEFAULT: '#F7F4EE',
+              border: '#E5DEC9'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #F7F4EE;
+      color: #1A1617;
+    }
+    h1, h2, h3, .font-legal {
+      font-family: 'Playfair Display', Georgia, serif;
+    }
+    .tab-scroll::-webkit-scrollbar { height: 4px; }
+    .tab-scroll::-webkit-scrollbar-thumb { background: #C89B3C; border-radius: 9999px; }
+    .chat-theme-default { background-color: #FAF8F3; }
+    .chat-theme-navy {
+      background-color: #EFE8E6;
+      background-image: radial-gradient(#D5C3C6 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .chat-theme-gold {
+      background-color: #FDF8EA;
+      background-image: radial-gradient(#E5DEC9 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .chat-theme-dark { background-color: #1A1617; color: #F7F4EE; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Toast / Notificação Flutuante -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 pointer-events-none"></div>
+
+  <!-- Modal Dinâmico Universal -->
+  <div id="universalModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/65 backdrop-blur-sm p-4 overflow-y-auto" onclick="if(event.target===this) closeModal()">
+    <div id="universalModalContent" class="bg-white rounded-2xl shadow-2xl max-w-xl w-full p-6 border border-parchment-border my-auto max-h-[90vh] overflow-y-auto"></div>
+  </div>
+
+  <!-- Banner de Chamada Recebida (WebRTC Realtime) -->
+  <div id="incomingCallBanner" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 hidden max-w-md w-full px-4"></div>
+
+  <!-- Raiz da Aplicação -->
+  <div id="app" class="flex-1 flex flex-col">
+    <div class="flex-1 flex items-center justify-center p-8 text-navy font-bold">
+      A iniciar ligação segura ao Advogado Já...
+    </div>
+  </div>
+
+  <script>
+    /* ============================================================================
+       1. CONFIGURAÇÃO SUPABASE E REGRAS DE NEGÓCIO (TAXAS DE ADVOGADOS)
+    ============================================================================ */
+    const APP_CONFIG = {
+      SUPABASE_URL: "https://lwmmtxhqimpmirtdzvnd.supabase.co",
+      SUPABASE_ANON_KEY: "sb_publishable_TUXwOCu1ir3qoqCObu0nDg_uAMT1cJm",
+      ADMIN_EMAIL: "admin@advogadoja.ao",
+      RENEWAL_CYCLE_MONTHS: 3,
+      RENEWAL_GRACE_DAYS: 0,
+      INITIAL_FEE_KZ: 2000,
+      RENEWAL_FEE_KZ: 3000,
+      BANK_DETAILS: {
+        holder: "Rui Alexandre Soares Pedro",
+        iban: "005100001509888814114",
+        atlantico: "0055000011402426510168"
+      },
+      AVATAR_COOLDOWN_MS: 24 * 60 * 60 * 1000,       // 24 horas
+      NAME_COOLDOWN_MS: 180 * 24 * 60 * 60 * 1000,   // 6 meses
+      ICE_SERVERS: {
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
+      }
+    };
+
+    const FILE_RULES = {
+      avatar: {
+        maxBytes: 2 * 1024 * 1024,
+        mimes: ["image/jpeg", "image/png", "image/webp"],
+        label: "Fotografia de perfil"
+      },
+      receipt: {
+        maxBytes: 5 * 1024 * 1024,
+        mimes: ["image/jpeg", "image/png", "image/webp", "application/pdf"],
+        label: "Comprovativo"
+      }
+    };
+
+    let sb = null;
+    try {
+      if (window.supabase && typeof window.supabase.createClient === "function") {
+        sb = window.supabase.createClient(APP_CONFIG.SUPABASE_URL, APP_CONFIG.SUPABASE_ANON_KEY, {
+          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+      }
+    } catch (error) {
+      console.error("Erro ao inicializar o Supabase:", error);
+    }
+
+    const LEGAL_AREAS = ["Família", "Trabalho", "Penal", "Imobiliário", "Comercial", "Civil"];
+
+    const AppState = {
+      lang: (() => {
+        try { return localStorage.getItem("advogado_ja_lang") || "pt"; }
+        catch (error) { return "pt"; }
+      })(),
+      activeView: "home",
+      activeAppTab: "comunidade",
+      activeAdminTab: "users",
+      communityFilter: "Todas",
+      caseSearchQuery: "",
+      userSearchQuery: "",
+      currentUser: null,
+      profiles: [],
+      posts: [],
+      cases: [],
+      receipts: [],
+      chatMessages: [],
+      selectedChatPartnerId: null,
+      followingIds: [],
+      followerIds: [],
+      followSubTab: "all",
+      realtimeChannel: null,
+      adminData: {
+        users: [],
+        receipts: [],
+        adminMessages: [],
+        fileAlerts: []
+      },
+      webrtc: {
+        pc: null,
+        localStream: null,
+        activeCallId: null
+      }
+    };
+
+    /* ============================================================================
+       2. TRADUÇÕES MULTILINGUES E TEXTOS INSTITUCIONAIS
+    ============================================================================ */
+    const TRANSLATIONS = {
+      pt: {
+        name: "Português (Angola)",
+        login: "Fazer Login",
+        createAccount: "Criar conta",
+        about: "Sobre o Advogado Já",
+        terms: "Termos e Condições",
+        privacy: "Política de Privacidade",
+        community: "Comunidade",
+        casesSearch: "Casos & Pesquisa",
+        chatOnline: "Chat & Consultas Online",
+        payments: "Pagamentos & Comprovativos",
+        profile: "Perfil",
+        settings: "Definições",
+        logout: "Sair",
+        publish: "Publicar",
+        like: "Gosto",
+        dislike: "Não gosto",
+        comment: "Comentar",
+        report: "Denunciar",
+        share: "Partilhar",
+        follow: "Seguir",
+        following: "A seguir",
+        followers: "Seguidores",
+        onlineConsult: "Consulta Online",
+        voiceCall: "Chamada de Voz",
+        videoCall: "Videochamada",
+        chatTheme: "Tema de Conversa",
+        rateLawyer: "Avaliar Advogado",
+        msgAdmin: "Mensagem ao Administrador",
+        allAreas: "Todas",
+        welcomeSubtitle: "Conectando Constituintes e Advogados em toda Angola com ética, clareza e segurança.",
+        offerDemandBadge: "Oferta & Procura Jurídica em Angola"
+      },
+      en: {
+        name: "English",
+        login: "Log In",
+        createAccount: "Create Account",
+        about: "About Advogado Já",
+        terms: "Terms & Conditions",
+        privacy: "Privacy Policy",
+        community: "Community",
+        casesSearch: "Cases & Search",
+        chatOnline: "Chat & Online Consultations",
+        payments: "Payments & Receipts",
+        profile: "Profile",
+        settings: "Settings",
+        logout: "Log Out",
+        publish: "Publish",
+        like: "Like",
+        dislike: "Dislike",
+        comment: "Comment",
+        report: "Report",
+        share: "Share",
+        follow: "Follow",
+        following: "Following",
+        followers: "Followers",
+        onlineConsult: "Online Consultation",
+        voiceCall: "Voice Call",
+        videoCall: "Video Call",
+        chatTheme: "Chat Theme",
+        rateLawyer: "Rate Lawyer",
+        msgAdmin: "Message Administrator",
+        allAreas: "All",
+        welcomeSubtitle: "Connecting Clients and Lawyers across Angola with ethics, clarity, and security.",
+        offerDemandBadge: "Legal Supply & Demand in Angola"
+      },
+      es: {
+        name: "Español",
+        login: "Iniciar Sesión",
+        createAccount: "Crear Cuenta",
+        about: "Sobre Advogado Já",
+        terms: "Términos y Condiciones",
+        privacy: "Política de Privacidad",
+        community: "Comunidad",
+        casesSearch: "Casos y Búsqueda",
+        chatOnline: "Chat y Consultas Online",
+        payments: "Pagos y Comprobantes",
+        profile: "Perfil",
+        settings: "Configuración",
+        logout: "Salir",
+        publish: "Publicar",
+        like: "Me gusta",
+        dislike: "No me gusta",
+        comment: "Comentar",
+        report: "Denunciar",
+        share: "Compartir",
+        follow: "Seguir",
+        following: "Siguiendo",
+        followers: "Seguidores",
+        onlineConsult: "Consulta Online",
+        voiceCall: "Llamada de Voz",
+        videoCall: "Videollamada",
+        chatTheme: "Tema del Chat",
+        rateLawyer: "Evaluar Abogado",
+        msgAdmin: "Mensaje al Administrador",
+        allAreas: "Todas",
+        welcomeSubtitle: "Conectando Clientes y Abogados en toda Angola con ética, claridad y seguridad.",
+        offerDemandBadge: "Oferta y Demanda Jurídica en Angola"
+      },
+      fr: {
+        name: "Français",
+        login: "Se Connecter",
+        createAccount: "Créer un Compte",
+        about: "À propos d'Advogado Já",
+        terms: "Conditions Générales",
+        privacy: "Politique de Confidentialité",
+        community: "Communauté",
+        casesSearch: "Dossiers & Recherche",
+        chatOnline: "Chat & Consultations en Ligne",
+        payments: "Paiements & Reçus",
+        profile: "Profil",
+        settings: "Paramètres",
+        logout: "Déconnexion",
+        publish: "Publier",
+        like: "J'aime",
+        dislike: "Je n'aime pas",
+        comment: "Commenter",
+        report: "Signaler",
+        share: "Partager",
+        follow: "Suivre",
+        following: "Abonnements",
+        followers: "Abonnés",
+        onlineConsult: "Consultation en Ligne",
+        voiceCall: "Appel Vocal",
+        videoCall: "Appel Vidéo",
+        chatTheme: "Thème de Discussion",
+        rateLawyer: "Évaluer l'Avocat",
+        msgAdmin: "Message à l'Administrateur",
+        allAreas: "Toutes",
+        welcomeSubtitle: "Connecter Clients et Avocats partout en Angola avec éthique, clarté et sécurité.",
+        offerDemandBadge: "Offre & Demande Juridique en Angola"
+      },
+      ar: {
+        name: "العربية (Árabe)",
+        login: "تسجيل الدخول",
+        createAccount: "إنشاء حساب",
+        about: "حول Advogado Já",
+        terms: "الشروط والأحكام",
+        privacy: "سياسة الخصوصية",
+        community: "المجتمع",
+        casesSearch: "القضايا والبحث",
+        chatOnline: "الدردشة والاستشارات عبر الإنترنت",
+        payments: "المدفوعات والإيصالات",
+        profile: "الملف الشخصي",
+        settings: "الإعدادات",
+        logout: "تسجيل الخروج",
+        publish: "نشر",
+        like: "إعجاب",
+        dislike: "عدم إعجاب",
+        comment: "تعليق",
+        report: "إبلاغ",
+        share: "مشاركة",
+        onlineConsult: "استشارة عبر الإنترنت",
+        voiceCall: "مكالمة صوتية",
+        videoCall: "مكالمة فيديو",
+        chatTheme: "مظهر المحادثة",
+        rateLawyer: "تقييم المحامي",
+        msgAdmin: "رسالة إلى المدير",
+        follow: "متابعة",
+        following: "متابَع",
+        followers: "المتابعون",
+        allAreas: "الكل",
+        welcomeSubtitle: "ربط الموكلين والمحامين في جميع أنحاء أنغولا بأخلاق ووضوح وأمان.",
+        offerDemandBadge: "العرض والطلب القانوني في أنغولا"
+      },
+      zh: {
+        name: "中文 (Mandarim)",
+        login: "登录",
+        createAccount: "创建账户",
+        about: "关于 Advogado Já",
+        terms: "条款与条件",
+        privacy: "隐私政策",
+        community: "社区",
+        casesSearch: "案件与搜索",
+        chatOnline: "聊天与在线咨询",
+        payments: "付款与凭证",
+        profile: "个人资料",
+        settings: "设置",
+        logout: "退出",
+        publish: "发布",
+        like: "赞",
+        dislike: "踩",
+        comment: "评论",
+        report: "举报",
+        share: "分享",
+        onlineConsult: "在线咨询",
+        voiceCall: "语音通话",
+        videoCall: "视频通话",
+        chatTheme: "聊天主题",
+        rateLawyer: "评价律师",
+        msgAdmin: "联系管理员",
+        follow: "关注",
+        following: "已关注",
+        followers: "粉丝",
+        allAreas: "全部",
+        welcomeSubtitle: "以职业道德、透明与安全连接安哥拉各地的委托人与律师。",
+        offerDemandBadge: "安哥拉法律供需平台"
+      },
+      hi: {
+        name: "हिन्दी (Hindi)",
+        login: "लॉग इन करें",
+        createAccount: "खाता बनाएं",
+        about: "Advogado Já के बारे में",
+        terms: "नियम और शर्तें",
+        privacy: "गोपनीयता नीति",
+        community: "समुदाय",
+        casesSearch: "मामले और खोज",
+        chatOnline: "चैट और ऑनलाइन परामर्श",
+        payments: "भुगतान और रसीदें",
+        profile: "प्रोफ़ाइल",
+        settings: "सेटिंग्स",
+        logout: "लॉग आउट",
+        publish: "प्रकाशित करें",
+        like: "पसंद",
+        dislike: "नापसंद",
+        comment: "टिप्पणी",
+        report: "रिपोर्ट",
+        share: "साझा करें",
+        onlineConsult: "ऑनलाइन परामर्श",
+        voiceCall: "वॉइस कॉल",
+        videoCall: "वीडियो कॉल",
+        chatTheme: "चैट थीम",
+        rateLawyer: "वकील को रेट करें",
+        msgAdmin: "व्यवस्थापक को संदेश",
+        follow: "फ़ॉलो करें",
+        following: "फ़ॉलो कर रहे हैं",
+        followers: "फ़ॉलोअर्स",
+        allAreas: "सभी",
+        welcomeSubtitle: "नैतिकता, स्पष्टता और सुरक्षा के साथ पूरे अंगोला में ग्राहकों और वकीलों को जोड़ना।",
+        offerDemandBadge: "अंगोला में कानूनी मांग और आपूर्ति"
+      },
+      ru: {
+        name: "Русский (Russo)",
+        login: "Войти",
+        createAccount: "Создать аккаунт",
+        about: "О платформе Advogado Já",
+        terms: "Условия использования",
+        privacy: "Политика конфиденциальности",
+        community: "Сообщество",
+        casesSearch: "Дела и Поиск",
+        chatOnline: "Чат и Онлайн-консультации",
+        payments: "Платежи и Квитанции",
+        profile: "Профиль",
+        settings: "Настройки",
+        logout: "Выйти",
+        publish: "Опубликовать",
+        like: "Нравится",
+        dislike: "Не нравится",
+        comment: "Комментировать",
+        report: "Пожаловаться",
+        share: "Поделиться",
+        onlineConsult: "Онлайн-консультация",
+        voiceCall: "Голосовой звонок",
+        videoCall: "Видеозвонок",
+        chatTheme: "Тема чата",
+        rateLawyer: "Оценить адвоката",
+        msgAdmin: "Написать администратору",
+        follow: "Подписаться",
+        following: "Подписки",
+        followers: "Подписчики",
+        allAreas: "Все",
+        welcomeSubtitle: "Объединяем доверителей и адвокатов по всей Анголе на основе этики и безопасности.",
+        offerDemandBadge: "Юридические услуги в Анголе"
+      },
+      umb: { name: "Umbundu", follow: "Seguir", following: "A seguir", followers: "Seguidores" },
+      kmb: { name: "Kimbundu", follow: "Seguir", following: "A seguir", followers: "Seguidores" },
+      kik: { name: "Kikongo", follow: "Seguir", following: "A seguir", followers: "Seguidores" }
+    };
+
+    const INSTITUTIONAL_TEXTS = {
+      sobre: `
+        <div class="space-y-4 text-slate-700 leading-relaxed text-sm sm:text-base">
+          <h3 class="text-xl font-bold text-navy border-b pb-2">Sobre o Advogado Já</h3>
+          <p>O <strong>Advogado Já</strong> é uma rede jurídica e plataforma digital angolana concebida para aproximar constituintes e advogados — em Luanda, nas restantes províncias de Angola e à distância — através de <strong>consultas online</strong>, <strong>chamadas de voz</strong>, <strong>videochamadas</strong>, <strong>chat privado</strong>, <strong>publicação de casos</strong> e <strong>Comunidade</strong>, com suporte a <strong>múltiplos idiomas</strong> para ampliar o acesso à informação e ao atendimento jurídico.</p>
+          <p>A plataforma foi estruturada para tornar a procura de aconselhamento jurídico mais clara, rápida e organizada, permitindo que o cidadão identifique profissionais por área de atuação (<em>Família, Trabalho, Penal, Imobiliário, Comercial e Civil</em>) e que os advogados apresentem o seu percurso, recebam casos compatíveis e acompanhem atendimentos presenciais ou remotos.</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+            <div class="bg-parchment border border-parchment-border rounded-2xl p-4 space-y-1.5">
+              <h4 class="font-bold text-navy">Para Constituintes (Cidadãos e Empresas)</h4>
+              <p>• Cadastro 100% gratuito e pesquisa por área jurídica, província ou disponibilidade.</p>
+              <p>• Envio de casos, troca de mensagens, anexos e consultas remotas em tempo real.</p>
+              <p>• Avaliação de advogados (1 a 5 estrelas) para reforçar a transparência da comunidade.</p>
+            </div>
+            <div class="bg-parchment border border-parchment-border rounded-2xl p-4 space-y-1.5">
+              <h4 class="font-bold text-navy">Para Advogados Verificados</h4>
+              <p>• Perfil profissional com cédula, especialidade, honorários de consulta e IBAN.</p>
+              <p>• Receção direta de pedidos de consulta e acompanhamento de casos na sua área.</p>
+              <p>• Participação em debates jurídicos e partilha de conteúdos educativos na Comunidade.</p>
+            </div>
+          </div>
+          <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 text-xs sm:text-sm">
+            <h4 class="font-bold text-navy">Modelo de Sustentabilidade e Transparência</h4>
+            <p>Para manter a infraestrutura, a segurança das ligações, a moderação e o suporte contínuo em Angola, o acesso de advogados segue um modelo claro: <strong>2.000 Kz</strong> na ativação inicial e <strong>3.000 Kz de 3 em 3 meses de calendário</strong> para renovação. Os constituintes não pagam taxa de adesão à plataforma.</p>
+            <p><strong>Coordenadas oficiais:</strong> Titular <strong>Rui Alexandre Soares Pedro</strong> • IBAN <code>005100001509888814114</code> • Banco Atlântico <code>0055000011402426510168</code>.</p>
+          </div>
+          <div class="bg-amber-50 border-l-4 border-gold p-4 rounded-r-xl">
+            <h4 class="font-bold text-navy mb-1">Ética, Segurança e Conduta Esperada</h4>
+            <p class="text-sm text-slate-700">Fraude, retenção indevida de valores, falsificação de documentos ou cédulas, prestação de informações falsas, gravação ou divulgação não autorizada de chamadas/consultas online, assédio ou tentativas de contornar as regras da plataforma podem resultar em suspensão imediata, bloqueio da conta, notificação administrativa e remoção definitiva.</p>
+          </div>
+          <div class="bg-navy text-white p-4 rounded-xl flex items-center justify-between">
+            <div>
+              <span class="text-xs uppercase tracking-wider text-gold font-semibold">Fundador & Administração</span>
+              <p class="font-bold text-lg">Dom Soares</p>
+              <p class="text-xs text-stone-300">Rede Jurídica de Angola • Compromisso com ética, clareza e defesa</p>
+            </div>
+            <span class="text-2xl">⚖️</span>
+          </div>
+        </div>
+      `,
+      termos: `
+        <div class="space-y-4 text-slate-700 leading-relaxed text-sm">
+          <h3 class="text-xl font-bold text-navy border-b pb-2">Termos e Condições - Advogado Já</h3>
+          <div><h4 class="font-bold text-navy">1. Aceitação dos Termos e Capacidade</h4><p>Ao criar uma conta, aceder ou utilizar o aplicativo <strong>Advogado Já</strong>, o constituinte e o advogado declaram que leram, compreenderam e aceitam integralmente estes Termos e Condições, bem como a Política de Privacidade e as diretrizes de conduta da plataforma.</p></div>
+          <div><h4 class="font-bold text-navy">2. Objeto da Plataforma e Natureza do Serviço</h4><p>O <strong>Advogado Já</strong> atua como infraestrutura digital de ligação e comunicação entre constituintes e advogados em Angola, disponibilizando publicação de casos, pesquisa, chat privado, <strong>chamadas de voz, videochamadas e consultas online</strong>, temas de conversa, Comunidade, avaliações (1 a 5 estrelas), envio de comprovativos e suporte multilingue. A plataforma não substitui a relação de mandato forense nem garante resultados processuais específicos.</p></div>
+          <div><h4 class="font-bold text-navy">3. Cadastro, Verificação e Taxas</h4><p>O cadastro do constituinte é 100% gratuito. O advogado paga <strong>2.000 Kz</strong> na ativação e <strong>3.000 Kz de 3 em 3 meses de calendário</strong>. A aprovação de perfis profissionais depende da conferência documental e da validação do comprovativo pela Administração.<br/><strong>Titular:</strong> Rui Alexandre Soares Pedro | <strong>IBAN:</strong> 005100001509888814114 | <strong>Banco Atlântico:</strong> 0055000011402426510168.</p></div>
+          <div><h4 class="font-bold text-navy">4. Renovação Trimestral, Inadimplência e Suspensão de Acesso</h4><p>O ciclo de renovação do advogado conta-se de <strong>3 em 3 meses de calendário</strong> a partir da data de aprovação do pagamento. Caso a renovação vença e continue pendente, o acesso profissional do advogado poderá ser suspenso ou restringido até à regularização e validação do novo comprovativo de <strong>3.000 Kz</strong>. Taxas pagas referentes a períodos já prestados ou analisados não são automaticamente reembolsáveis, salvo erro comprovado da plataforma.</p></div>
+          <div><h4 class="font-bold text-navy">5. Deveres dos Utilizadores e Condutas Proibidas</h4><p>É expressamente proibido utilizar a plataforma para burlas, usurpação de identidade, apresentação de cédula profissional inválida ou falsificada, spam, difamação, captação enganosa de clientes ou gravação/partilha indevida de consultas e chamadas. O incumprimento pode motivar advertências, restrição de funcionalidades (publicar, comentar, enviar mensagens ou visualizar conteúdos), bloqueio temporário ou banimento definitivo.</p></div>
+          <div><h4 class="font-bold text-navy">6. Regras de Alteração de Perfil</h4><p>Foto de perfil: alteração permitida a cada <strong>24 horas</strong>. Nome de utilizador: alteração permitida a cada <strong>6 meses</strong>. Email: alteração permitida mediante confirmação da conta. Estas regras visam prevenir fraudes e preservar a rastreabilidade das interações. Fundado por <strong>Dom Soares</strong>.</p></div>
+          <div><h4 class="font-bold text-navy">7. Limitação de Responsabilidade e Foro</h4><p>A plataforma emprega esforços técnicos para manter a disponibilidade contínua, mas não responde por falhas de rede, interrupções de operadoras, indisponibilidade de dispositivos do utilizador ou acordos de honorários celebrados diretamente entre partes. Eventuais litígios decorrentes da utilização seguem a legislação aplicável em Angola.</p></div>
+        </div>
+      `,
+      privacidade: `
+        <div class="space-y-4 text-slate-700 leading-relaxed text-sm">
+          <h3 class="text-xl font-bold text-navy border-b pb-2">Política de Privacidade - Advogado Já</h3>
+          <div><h4 class="font-bold text-navy">1. Recolha, Finalidade e Base de Tratamento</h4><p>Recolhemos dados de identificação e contacto (nome, telefone, e-mail, fotografia de perfil, área jurídica), dados profissionais de advogados (número de cédula, província, cidade, honorários, IBAN, biografia), conteúdos publicados na Comunidade, mensagens, anexos e comprovativos de pagamento. Estes dados são tratados para autenticação, verificação de perfis, prestação de consultas, prevenção de fraudes, suporte e cumprimento de obrigações legais.</p></div>
+          <div><h4 class="font-bold text-navy">2. Segurança, Armazenamento e Controlo de Acessos (RLS)</h4><p>Os dados e ficheiros são armazenados no Supabase com controlo de sessões, separação de buckets e políticas de segurança ao nível da linha (RLS). Documentos sensíveis como Bilhete de Identidade, cédula profissional e comprovativos privados não são expostos em galerias públicas da rede.</p></div>
+          <div><h4 class="font-bold text-navy">3. Auditoria, Alertas de Ficheiros e Prevenção de Fraudes</h4><p>Quando imagens, áudios ou documentos são enviados a advogados no chat, o sistema pode gerar um alerta administrativo de auditoria e permitir a consulta do ficheiro pelo Administrador mediante autorização RLS e URLs assinadas temporárias, exclusivamente para verificação de conformidade, segurança e resolução de denúncias.</p></div>
+          <div><h4 class="font-bold text-navy">4. Partilha de Dados e Retenção</h4><p>Não comercializamos dados pessoais a terceiros para fins publicitários. Informações essenciais de perfil profissional (como nome, área, província e avaliações) são visíveis para outros utilizadores dentro do fluxo de atendimento. Os registos são mantidos enquanto a conta estiver ativa ou pelo período necessário para auditoria, segurança e obrigações legais.</p></div>
+          <div><h4 class="font-bold text-navy">5. Direitos do Titular e Contacto</h4><p>O utilizador pode atualizar preferências, idioma, e-mail e dados sujeitos aos prazos de segurança (24 horas para foto; 6 meses para nome), bem como solicitar esclarecimentos ou revisão de conta através do canal de mensagem ao Administrador. Projeto fundado por <strong>Dom Soares</strong>.</p></div>
+        </div>
+      `
+    };
+
+    /* ============================================================================
+       3. FUNÇÕES UTILITÁRIAS (UI, VALIDAÇÃO, ERROS, BLOQUEIO E FORMATAÇÃO)
+    ============================================================================ */
+    function t(key) {
+      return TRANSLATIONS[AppState.lang]?.[key] || TRANSLATIONS.pt[key] || key;
+    }
+
+    function escapeHTML(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function safeAvatar(url) {
+      if (url && (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:"))) {
+        return escapeHTML(url);
+      }
+      return "data:image/svg+xml;utf8," + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#4A0E17"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#C89B3C" font-family="sans-serif" font-size="28" font-weight="bold">AJ</text></svg>'
+      );
+    }
+
+    function formatDate(dateStr) {
+      if (!dateStr) return "";
+      const d = new Date(dateStr);
+      if (Number.isNaN(d.getTime())) return "";
+      return d.toLocaleString("pt-AO", { dateStyle: "short", timeStyle: "short" });
+    }
+
+    function validateUploadFile(file, ruleKey, customLabel = "") {
+      const rule = FILE_RULES[ruleKey];
+      const label = customLabel || rule?.label || "Ficheiro";
+      if (!file) return `${label} é obrigatório antes de concluir.`;
+      if (rule?.mimes && file.type && !rule.mimes.includes(file.type)) {
+        const allowPdf = ruleKey === "receipt" ? " ou PDF" : "";
+        return `${label}: formato inválido. Utilize JPG, PNG, WebP${allowPdf}.`;
+      }
+      if (rule?.maxBytes && file.size > rule.maxBytes) {
+        const limitMb = (rule.maxBytes / (1024 * 1024)).toFixed(0);
+        return `${label} excede o limite permitido de ${limitMb} MB.`;
+      }
+      return null;
+    }
+
+    function formatFriendlyError(error, fallback = "Não foi possível concluir a operação. Tente novamente.") {
+      const raw = String(error?.message || error || "").trim();
+      const msg = raw.toLowerCase();
+      if (!raw) return fallback;
+      if (msg.includes("already registered") || msg.includes("duplicate")) {
+        return "Este e-mail já se encontra registado no Advogado Já.";
+      }
+      if (msg.includes("invalid login credentials")) {
+        return "E-mail ou palavra-passe incorretos.";
+      }
+      if (msg.includes("row-level security") || msg.includes("permission denied")) {
+        return "Sem permissão para concluir esta ação. Confirme a sessão e as políticas de segurança.";
+      }
+      if (msg.includes("bucket not found")) {
+        return "Pasta de armazenamento não encontrada no Supabase. Verifique os buckets ativos.";
+      }
+      if (msg.includes("payload too large") || msg.includes("exceeded the maximum allowed size")) {
+        return "O ficheiro excede o tamanho máximo aceite pelo servidor.";
+      }
+      if (msg.includes("failed to fetch") || msg.includes("networkerror")) {
+        return "Falha de ligação à Internet. Verifique a rede e tente novamente.";
+      }
+      return raw;
+    }
+
+    async function runWithButtonLock(buttonEl, loadingText, fn) {
+      if (!buttonEl) return await fn();
+      if (buttonEl.dataset.locked === "1" || buttonEl.disabled) return;
+      const originalHtml = buttonEl.innerHTML;
+      buttonEl.dataset.locked = "1";
+      buttonEl.disabled = true;
+      buttonEl.innerHTML = `<span class="inline-flex items-center gap-2"><span class="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"></span>${escapeHTML(loadingText)}</span>`;
+      try {
+        return await fn();
+      } finally {
+        buttonEl.dataset.locked = "0";
+        buttonEl.disabled = false;
+        buttonEl.innerHTML = originalHtml;
+      }
+    }
+
+    function calculateSplit(grossValue) {
+      const gross = Math.max(0, Number(grossValue) || 0);
+      return { gross, registrationFee: APP_CONFIG.INITIAL_FEE_KZ, renewalFee: APP_CONFIG.RENEWAL_FEE_KZ };
+    }
+
+    function getAverageRating(profile) {
+      const reviews = Array.isArray(profile?.lawyer_reviews) ? profile.lawyer_reviews : [];
+      if (!reviews.length) return "";
+      const avg = reviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0) / reviews.length;
+      return `★ ${avg.toFixed(1)} (${reviews.length})`;
+    }
+
+    function hasPunishment(user, code) {
+      return Array.isArray(user?.punishments) && user.punishments.includes(code);
+    }
+
+    function showToast(message, type = "info") {
+      const container = document.getElementById("toastContainer");
+      if (!container) return;
+      const styles = {
+        success: "bg-emerald-800 text-white border-emerald-400",
+        error: "bg-rose-800 text-white border-rose-400",
+        warning: "bg-amber-700 text-white border-amber-300",
+        info: "bg-navy text-white border-gold"
+      };
+      const el = document.createElement("div");
+      el.setAttribute("role", "status");
+      el.className = `px-4 py-3 rounded-xl border-l-4 shadow-xl text-xs font-semibold pointer-events-auto transition-opacity ${styles[type] || styles.info}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = "0";
+        setTimeout(() => el.remove(), 300);
+      }, 4500);
+    }
+
+    function openModal(htmlContent) {
+      const modal = document.getElementById("universalModal");
+      const box = document.getElementById("universalModalContent");
+      if (!modal || !box) return;
+      box.innerHTML = htmlContent;
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
+
+    function closeModal() {
+      const modal = document.getElementById("universalModal");
+      const box = document.getElementById("universalModalContent");
+      if (!modal || !box) return;
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+      box.innerHTML = "";
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeModal();
+    });
+
+    /* ============================================================================
+       3B. CACHE EM MEMÓRIA (TTL) E SERVIÇO ADMINISTRATIVO CENTRALIZADO
+    ============================================================================ */
+    const CacheService = {
+      store: new Map(),
+      get(key) {
+        const entry = this.store.get(key);
+        if (!entry) return null;
+        if (Date.now() > entry.expiresAt) {
+          this.store.delete(key);
+          return null;
+        }
+        return entry.value;
+      },
+      set(key, value, ttlMs = 30000) {
+        this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
+      },
+      invalidate(prefix = "") {
+        if (!prefix) { this.store.clear(); return; }
+        for (const k of this.store.keys()) {
+          if (k.startsWith(prefix)) this.store.delete(k);
+        }
+      }
+    };
+
+    function computeRenewalStatus(profile) {
+      if (!profile || profile.user_type !== "Advogado") {
+        return { isSuspended: false, nextDueDate: null, label: "Ativo" };
+      }
+      const baseDateStr = profile.renewal_approved_at || profile.approved_at || profile.created_at;
+      if (!baseDateStr) return { isSuspended: false, nextDueDate: null, label: "Pendente" };
+      const base = new Date(baseDateStr);
+      if (Number.isNaN(base.getTime())) return { isSuspended: false, nextDueDate: null, label: "Pendente" };
+      const due = new Date(base.getFullYear(), base.getMonth() + (APP_CONFIG.RENEWAL_CYCLE_MONTHS || 3), base.getDate());
+      const now = new Date();
+      const isOverdue = now > due && profile.renewal_status !== "Pago";
+      return {
+        isSuspended: isOverdue || profile.account_status === "Suspenso",
+        nextDueDate: due.toISOString(),
+        label: isOverdue ? "Renovação Vencida / Suspenso" : "Em dia"
+      };
+    }
+
+    function computeRenewalBadge(profile) {
+      if (!profile || profile.user_type !== "Advogado") return "";
+      const st = computeRenewalStatus(profile);
+      const cls = st.isSuspended
+        ? "bg-rose-50 border-rose-300 text-rose-900"
+        : "bg-emerald-50 border-emerald-300 text-emerald-900";
+      return `
+        <div class="mb-4 px-4 py-2.5 rounded-2xl border text-xs font-semibold flex flex-wrap items-center justify-between gap-2 ${cls}">
+          <span>Estado da renovação (3.000 Kz / 3 meses): <strong>${escapeHTML(st.label)}</strong></span>
+          ${st.nextDueDate ? `<span>Próxima referência: ${formatDate(st.nextDueDate)}</span>` : ""}
+        </div>
+      `;
+    }
+
+    const AdminService = {
+      async fetchDashboard(force = false) {
+        if (!force) {
+          const cached = CacheService.get("admin_dashboard");
+          if (cached) return cached;
+        }
+        const data = await DataService.fetchAdminDashboardData();
+        CacheService.set("admin_dashboard", data, 20000);
+        return data;
+      },
+      async approveLawyer(userId) {
+        const nowIso = new Date().toISOString();
+        const { error } = await sb
+          .from("profiles")
+          .update({
+            account_status: "Aprovado",
+            approved_at: nowIso,
+            renewal_approved_at: nowIso,
+            renewal_status: "Pago",
+            status_reason: ""
+          })
+          .eq("id", userId);
+        if (error) throw error;
+        CacheService.invalidate("admin_");
+      },
+      async setStatus(userId, status, reason = "") {
+        await DataService.adminUpdateUserStatus(userId, status, reason);
+        CacheService.invalidate("admin_");
+      },
+      async setPunishments(userId, punishments) {
+        await DataService.adminUpdatePunishments(userId, punishments);
+        CacheService.invalidate("admin_");
+      },
+      async validateReceipt(receiptId, status, senderId = null) {
+        await DataService.adminValidateReceipt(receiptId, status);
+        if (status === "Validado" && senderId) {
+          const nowIso = new Date().toISOString();
+          await sb.from("profiles").update({
+            renewal_approved_at: nowIso,
+            renewal_status: "Pago",
+            account_status: "Aprovado"
+          }).eq("id", senderId).eq("user_type", "Advogado");
+        }
+        CacheService.invalidate("admin_");
+      },
+      async resolveAlertFileUrl(alert) {
+        const candidate = alert?.file_path || alert?.file_url || "";
+        if (!candidate) return "";
+        if (candidate.startsWith("http://") || candidate.startsWith("https://")) return candidate;
+        const bucket = alert?.bucket || "chat-attachments";
+        return StorageService.getFileUrl(bucket, candidate);
+      }
+    };
+
+    /* ============================================================================
+       4. STORAGE SUPABASE (COM COMPRESSÃO LEVE PARA TELEMÓVEL)
+    ============================================================================ */
+    const StorageService = {
+      async compressImageIfNeeded(file, maxDimension = 1080, quality = 0.78) {
+        if (!file || !file.type || !file.type.startsWith("image/")) return file;
+        if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
+
+        return new Promise((resolve) => {
+          const objectUrl = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = () => {
+            try {
+              let { width, height } = img;
+              if (width > maxDimension || height > maxDimension) {
+                if (width > height) {
+                  height = Math.round((height * maxDimension) / width);
+                  width = maxDimension;
+                } else {
+                  width = Math.round((width * maxDimension) / height);
+                  height = maxDimension;
+                }
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext("2d");
+              ctx.drawImage(img, 0, 0, width, height);
+              canvas.toBlob(
+                (blob) => {
+                  URL.revokeObjectURL(objectUrl);
+                  if (!blob) return resolve(file);
+                  const newName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+                  resolve(new File([blob], newName, { type: "image/jpeg" }));
+                },
+                "image/jpeg",
+                quality
+              );
+            } catch (e) {
+              URL.revokeObjectURL(objectUrl);
+              resolve(file);
+            }
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            resolve(file);
+          };
+          img.src = objectUrl;
+        });
+      },
+
+      async uploadFile(bucket, folder, rawFile) {
+        if (!rawFile) throw new Error("Nenhum ficheiro selecionado.");
+        if (rawFile.size > 15 * 1024 * 1024) {
+          throw new Error("O ficheiro é demasiado grande (máximo 15 MB).");
+        }
+
+        const maxDim = bucket === "avatars" ? 600 : 1080;
+        const file = await this.compressImageIfNeeded(rawFile, maxDim, 0.78);
+        const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const filePath = `${folder}/${Date.now()}_${cleanName}`;
+
+        const { error: uploadError } = await sb.storage
+          .from(bucket)
+          .upload(filePath, file, {
+            cacheControl: "3600",
+            upsert: false,
+            contentType: file.type || "application/octet-stream"
+          });
+
+        if (uploadError) {
+          throw new Error(`Erro no envio (${bucket}): ${uploadError.message}`);
+        }
+
+        if (bucket === "avatars" || bucket === "community-media") {
+          const { data } = sb.storage.from(bucket).getPublicUrl(filePath);
+          return { path: filePath, url: data.publicUrl };
+        } else {
+          const { data, error: signErr } = await sb.storage
+            .from(bucket)
+            .createSignedUrl(filePath, 60 * 60 * 24 * 7);
+          if (signErr || !data) return { path: filePath, url: filePath };
+          return { path: filePath, url: data.signedUrl };
+        }
+      },
+
+      async getFileUrl(bucket, pathOrUrl) {
+        if (!pathOrUrl) return "";
+        if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
+          return pathOrUrl;
+        }
+        if (bucket === "avatars" || bucket === "community-media") {
+          const { data } = sb.storage.from(bucket).getPublicUrl(pathOrUrl);
+          return data.publicUrl;
+        }
+        const { data, error } = await sb.storage
+          .from(bucket)
+          .createSignedUrl(pathOrUrl, 60 * 60);
+        if (error || !data) return "";
+        return data.signedUrl;
+      }
+    };
+
+    /* ============================================================================
+       5. AUTENTICAÇÃO E DADOS (SUPABASE AUTH + CRUD)
+    ============================================================================ */
+    const AuthService = {
+      async getCurrentSessionAndProfile() {
+        const { data: { session }, error } = await sb.auth.getSession();
+        if (error || !session) return null;
+
+        const { data: profile, error: profError } = await sb
+          .from("profiles")
+          .select("*")
+          .eq("id", session.user.id)
+          .single();
+
+        if (profError || !profile) return null;
+        return { session, profile };
+      },
+
+      async login(email, password) {
+        const { data, error } = await sb.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password
+        });
+        if (error) throw new Error("Acesso barrado: Email ou palavra-passe inválidos.");
+
+        const { data: profile, error: profError } = await sb
+          .from("profiles")
+          .select("*")
+          .eq("id", data.user.id)
+          .single();
+
+        if (profError || !profile) {
+          await sb.auth.signOut();
+          throw new Error("Perfil não encontrado na base de dados.");
+        }
+
+        const punishments = Array.isArray(profile.punishments) ? profile.punishments : [];
+        if (profile.account_status === "Bloqueado" || punishments.includes("block_account")) {
+          await sb.auth.signOut();
+          const err = new Error("Conta Bloqueada pelo Administrador.");
+          err.code = "BLOCKED";
+          err.reason = profile.status_reason;
+          throw err;
+        }
+
+        if (profile.user_type === "Advogado") {
+          const renewal = computeRenewalStatus(profile);
+          if (renewal.isSuspended) {
+            await sb.auth.signOut();
+            const err = new Error("Acesso suspenso: renovação trimestral (3.000 Kz) vencida ou pendente.");
+            err.code = "NOT_APPROVED";
+            err.status = "Suspenso";
+            err.reason = `Próximo vencimento/referência: ${formatDate(renewal.nextDueDate)}. Envie o comprovativo de 3.000 Kz para reativar.`;
+            throw err;
+          }
+          if (profile.account_status !== "Aprovado") {
+            await sb.auth.signOut();
+            const err = new Error(`Estado do Cadastro: ${profile.account_status}`);
+            err.code = "NOT_APPROVED";
+            err.status = profile.account_status;
+            err.reason = profile.status_reason;
+            throw err;
+          }
+        }
+
+        return profile;
+      },
+
+      async loginAdmin(email, password) {
+        if (!sb) throw new Error("Ligação ao Supabase indisponível.");
+        const cleanEmail = (email || APP_CONFIG.ADMIN_EMAIL || "").trim().toLowerCase();
+        const cleanPass = password || "";
+        if (!cleanEmail || !cleanPass) {
+          throw new Error("Introduza o email e a palavra-passe do Administrador.");
+        }
+        const { data, error } = await sb.auth.signInWithPassword({
+          email: cleanEmail,
+          password: cleanPass
+        });
+        if (error || !data.user) {
+          throw new Error("Credenciais administrativas inválidas.");
+        }
+
+        const { data: profile, error: profError } = await sb
+          .from("profiles")
+          .select("*")
+          .eq("id", data.user.id)
+          .single();
+
+        const appMetaRole = data.user.app_metadata?.role;
+        if (profError || !profile || (profile.role !== "admin" && appMetaRole !== "admin")) {
+          await sb.auth.signOut();
+          throw new Error("Esta conta não tem permissões de Administrador.");
+        }
+
+        return {
+          ...profile,
+          role: "admin",
+          user_type: "Administrador",
+          full_name: profile.full_name || "Dom Soares",
+          email: profile.email || data.user.email
+        };
+      },
+
+      async registerConstituinte({ fullName, phone, email, password, legalArea, avatarFile }) {
+        if (password.length < 6) throw new Error("A palavra-passe deve ter no mínimo 6 caracteres.");
+        const avatarErr = validateUploadFile(avatarFile, "avatar");
+        if (avatarErr) throw new Error(avatarErr);
+
+        const { data: authData, error: signUpError } = await sb.auth.signUp({
+          email: email.trim().toLowerCase(),
+          password
+        });
+        if (signUpError) throw signUpError;
+        if (!authData.user) throw new Error("Falha ao criar conta.");
+
+        const userId = authData.user.id;
+        const avatarUpload = await StorageService.uploadFile("avatars", userId, avatarFile);
+
+        const { data: profile, error: profError } = await sb
+          .from("profiles")
+          .insert({
+            id: userId,
+            role: "user",
+            user_type: "Constituinte",
+            full_name: fullName.trim(),
+            bi_number: "Não aplicável",
+            phone: phone.trim(),
+            email: email.trim().toLowerCase(),
+            legal_area: legalArea,
+            bio: `Constituinte interessado na área de ${legalArea}.`,
+            avatar_url: avatarUpload.url,
+            account_status: "Aprovado"
+          })
+          .select()
+          .single();
+
+        if (profError) throw profError;
+        return profile;
+      },
+
+      async registerAdvogado(payload) {
+        const {
+          fullName, biNumber, phone, email, password, legalArea,
+          province, city, consultationPrice, barLicenseNumber,
+          bio, iban, avatarFile, receiptFile
+        } = payload;
+
+        if (password.length < 6) throw new Error("A palavra-passe deve ter no mínimo 6 caracteres.");
+        const avatarErr = validateUploadFile(avatarFile, "avatar");
+        if (avatarErr) throw new Error(avatarErr);
+        const receiptErr = validateUploadFile(receiptFile, "receipt", "Comprovativo de 2.000 Kz");
+        if (receiptErr) throw new Error(receiptErr);
+
+        const { data: authData, error: signUpError } = await sb.auth.signUp({
+          email: email.trim().toLowerCase(),
+          password
+        });
+        if (signUpError) throw signUpError;
+        if (!authData.user) throw new Error("Falha ao criar conta.");
+
+        const userId = authData.user.id;
+        const avatarUpload = await StorageService.uploadFile("avatars", userId, avatarFile);
+        const receiptUpload = await StorageService.uploadFile("receipts", userId, receiptFile);
+
+        const { error: profError } = await sb.from("profiles").insert({
+          id: userId,
+          role: "user",
+          user_type: "Advogado",
+          full_name: fullName.trim(),
+          bi_number: biNumber.trim(),
+          phone: phone.trim(),
+          email: email.trim().toLowerCase(),
+          legal_area: legalArea,
+          province: province.trim(),
+          city: city.trim(),
+          consultation_price: Number(consultationPrice),
+          bar_license_number: barLicenseNumber.trim(),
+          bio: bio.trim(),
+          avatar_url: avatarUpload.url,
+          iban: iban.trim(),
+          registration_receipt_path: receiptUpload.path,
+          account_status: "Pendente"
+        });
+        if (profError) throw profError;
+
+        await sb.from("payment_receipts").insert({
+          sender_id: userId,
+          recipient_id: null,
+          recipient_role: "Administrador",
+          category: "Taxa de Inscrição Inicial - 2.000 Kz",
+          gross_amount: APP_CONFIG.INITIAL_FEE_KZ,
+          receipt_file_url: receiptUpload.path,
+          receipt_file_name: receiptFile.name,
+          status: "Pendente"
+        });
+
+        await sb.auth.signOut();
+        return true;
+      },
+
+      async sendPasswordReset(email) {
+        const { error } = await sb.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+          redirectTo: window.location.origin + window.location.pathname
+        });
+        if (error) throw error;
+      },
+
+      async updatePassword(newPassword) {
+        if (newPassword.length < 6) throw new Error("Mínimo de 6 caracteres.");
+        const { error } = await sb.auth.updateUser({ password: newPassword });
+        if (error) throw error;
+      },
+
+      async logout() {
+        await sb.auth.signOut();
+      }
+    };
+
+    const FollowService = {
+      storageKey(userId) { return `advogado_ja_follows_${userId}`; },
+      readLocalFollows(userId) {
+        try {
+          const raw = localStorage.getItem(this.storageKey(userId));
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (e) { return []; }
+      },
+      writeLocalFollows(userId, ids) {
+        try { localStorage.setItem(this.storageKey(userId), JSON.stringify(Array.from(new Set(ids)))); } catch (e) {}
+      },
+      async fetchFollowRelations(userId) {
+        if (!userId) return { followingIds: [], followerIds: [] };
+        const localFollowing = this.readLocalFollows(userId);
+        if (!sb) return { followingIds: localFollowing, followerIds: [] };
+        try {
+          const [followingRes, followersRes] = await Promise.all([
+            sb.from("user_follows").select("following_id").eq("follower_id", userId),
+            sb.from("user_follows").select("follower_id").eq("following_id", userId)
+          ]);
+          if (followingRes.error || followersRes.error) return { followingIds: localFollowing, followerIds: [] };
+          const dbFollowing = (followingRes.data || []).map(r => r.following_id);
+          const mergedFollowing = Array.from(new Set([...dbFollowing, ...localFollowing]));
+          this.writeLocalFollows(userId, mergedFollowing);
+          const followerIds = (followersRes.data || []).map(r => r.follower_id);
+          return { followingIds: mergedFollowing, followerIds };
+        } catch (e) { return { followingIds: localFollowing, followerIds: [] }; }
+      },
+      isFollowing(targetUserId) {
+        if (!targetUserId || !AppState.currentUser) return false;
+        return (AppState.followingIds || []).includes(targetUserId);
+      },
+      async toggleFollow(targetUserId) {
+        const user = AppState.currentUser;
+        if (!user) throw new Error("Inicie sessão para seguir utentes.");
+        if (!targetUserId || targetUserId === user.id) throw new Error("Não pode seguir o seu próprio perfil.");
+        const currentlyFollowing = this.isFollowing(targetUserId);
+        if (currentlyFollowing) {
+          const next = (AppState.followingIds || []).filter(id => id !== targetUserId);
+          AppState.followingIds = next;
+          this.writeLocalFollows(user.id, next);
+          if (sb) await sb.from("user_follows").delete().eq("follower_id", user.id).eq("following_id", targetUserId).catch(() => {});
+          return false;
+        }
+        const next = Array.from(new Set([...(AppState.followingIds || []), targetUserId]));
+        AppState.followingIds = next;
+        this.writeLocalFollows(user.id, next);
+        if (sb) await sb.from("user_follows").upsert({ follower_id: user.id, following_id: targetUserId }, { onConflict: "follower_id,following_id" }).catch(() => {});
+        return true;
+      }
+    };
+
+    function getFollowerCountForUser(userId) {
+      const base = userId === AppState.currentUser?.id ? (AppState.followerIds || []).length : 0;
+      const localBoost = FollowService.isFollowing(userId) ? 1 : 0;
+      return base + localBoost;
+    }
+
+    function getFollowingCountForUser(userId) {
+      if (userId === AppState.currentUser?.id) {
+        return (AppState.followingIds || []).length;
+      }
+      return 0;
+    }
+
+    function renderFollowButtonHtml(targetUserId, compact = false) {
+      const currentUserId = AppState.currentUser?.id;
+      if (!currentUserId || !targetUserId || currentUserId === targetUserId) return "";
+      const isFollowing = FollowService.isFollowing(targetUserId);
+      const label = isFollowing ? t("following") : t("follow");
+      const sizeCls = compact ? "px-2.5 py-1 text-[11px]" : "px-4 py-1.5 text-xs";
+      return `
+        <button
+          type="button"
+          data-follow-btn="true"
+          data-user-id="${escapeHTML(targetUserId)}"
+          data-following="${isFollowing ? "1" : "0"}"
+          onmouseenter="handleFollowHover(this, true)"
+          onmouseleave="handleFollowHover(this, false)"
+          onclick="event.stopPropagation(); handleFollowToggle('${escapeHTML(targetUserId)}')"
+          class="${sizeCls} rounded-full font-bold border transition ${isFollowing ? "bg-navy text-gold border-gold" : "bg-white text-navy border-navy hover:bg-navy hover:text-white"}"
+        >${escapeHTML(label)}</button>
+      `;
+    }
+
+    function handleFollowHover(btn, isHovering) {
+      if (btn.dataset.following === "1") {
+        btn.textContent = isHovering ? "Parar de seguir" : t("following");
+      }
+    }
+
+    async function handleFollowToggle(targetUserId) {
+      try {
+        const nowFollowing = await FollowService.toggleFollow(targetUserId);
+        document.querySelectorAll(`[data-follow-btn="true"][data-user-id="${targetUserId}"]`).forEach((btn) => {
+          btn.dataset.following = nowFollowing ? "1" : "0";
+          btn.textContent = nowFollowing ? t("following") : t("follow");
+          btn.classList.toggle("bg-navy", nowFollowing);
+          btn.classList.toggle("text-gold", nowFollowing);
+          btn.classList.toggle("border-gold", nowFollowing);
+          btn.classList.toggle("bg-white", !nowFollowing);
+          btn.classList.toggle("text-navy", !nowFollowing);
+        });
+        const followersEl = document.getElementById("profile-followers-count");
+        const followingEl = document.getElementById("profile-following-count");
+        if (followersEl) followersEl.textContent = String(getFollowerCountForUser(targetUserId));
+        if (followingEl) followingEl.textContent = String(getFollowingCountForUser(targetUserId));
+        showToast(nowFollowing ? "A seguir utente." : "Deixou de seguir o utente.", "info");
+      } catch (err) {
+        showToast(formatFriendlyError(err, "Não foi possível atualizar o estado de seguir."), "error");
+      }
+    }
+
+    const DataService = {
+      async fetchAllProfiles(force = false) {
+        if (!force) { const c = CacheService.get("profiles_all"); if (c) return c; }
+        const { data, error } = await sb
+          .from("profiles")
+          .select("*, lawyer_reviews!lawyer_reviews_lawyer_id_fkey(*)")
+          .neq("role", "admin")
+          .order("created_at", { ascending: false });
+        if (error) throw error;
+        CacheService.set("profiles_all", data || [], 25000);
+        return data || [];
+      },
+
+      async updateAvatar(user, file) {
+        const fileErr = validateUploadFile(file, "avatar");
+        if (fileErr) throw new Error(fileErr);
+        const now = Date.now();
+        const lastChange = user.last_avatar_change ? new Date(user.last_avatar_change).getTime() : 0;
+        if (lastChange && (now - lastChange) < APP_CONFIG.AVATAR_COOLDOWN_MS) {
+          const hoursLeft = Math.ceil((APP_CONFIG.AVATAR_COOLDOWN_MS - (now - lastChange)) / 3600000);
+          throw new Error(`Só pode trocar a foto de perfil após 24 horas. Aguarde ~${hoursLeft}h.`);
+        }
+        const upload = await StorageService.uploadFile("avatars", user.id, file);
+        const { data, error } = await sb
+          .from("profiles")
+          .update({ avatar_url: upload.url, last_avatar_change: new Date().toISOString() })
+          .eq("id", user.id)
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async updateFullName(user, newName) {
+        const now = Date.now();
+        const lastChange = user.last_name_change ? new Date(user.last_name_change).getTime() : 0;
+        if (lastChange && (now - lastChange) < APP_CONFIG.NAME_COOLDOWN_MS) {
+          const daysLeft = Math.ceil((APP_CONFIG.NAME_COOLDOWN_MS - (now - lastChange)) / 86400000);
+          throw new Error(`O nome só pode ser mudado após 6 meses. Faltam ~${daysLeft} dias.`);
+        }
+        const { data, error } = await sb
+          .from("profiles")
+          .update({ full_name: newName.trim(), last_name_change: new Date().toISOString() })
+          .eq("id", user.id)
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async updateEmail(user, newEmail) {
+        const cleanEmail = newEmail.trim().toLowerCase();
+        const { error: authErr } = await sb.auth.updateUser({ email: cleanEmail });
+        if (authErr) throw authErr;
+        const { data, error } = await sb
+          .from("profiles")
+          .update({ email: cleanEmail })
+          .eq("id", user.id)
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async updatePreferences(userId, updates) {
+        const { data, error } = await sb
+          .from("profiles")
+          .update(updates)
+          .eq("id", userId)
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async fetchCommunityPosts(areaFilter = "Todas") {
+        let query = sb
+          .from("community_posts")
+          .select(`
+            *,
+            author:profiles!community_posts_author_id_fkey(id, full_name, user_type, legal_area, avatar_url),
+            reactions:post_reactions(user_id, reaction_type),
+            comments:post_comments(id, content, created_at, author:profiles!post_comments_author_id_fkey(id, full_name, role))
+          `)
+          .order("created_at", { ascending: false });
+
+        if (areaFilter && areaFilter !== "Todas") {
+          query = query.eq("legal_area", areaFilter);
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        return data || [];
+      },
+
+      async createPost({ authorId, legalArea, content, mediaType, mediaFile, showOnProfile }) {
+        if (hasPunishment(AppState.currentUser, "no_publish")) {
+          throw new Error("A sua conta está impedida de publicar na Comunidade.");
+        }
+        let mediaUrl = "";
+        let finalMediaType = "none";
+
+        if (mediaFile && (mediaType === "image" || mediaType === "video")) {
+          const upload = await StorageService.uploadFile("community-media", authorId, mediaFile);
+          mediaUrl = upload.url;
+          finalMediaType = mediaType;
+        }
+
+        const { error } = await sb.from("community_posts").insert({
+          author_id: authorId,
+          legal_area: legalArea,
+          content: content.trim(),
+          media_type: finalMediaType,
+          media_url: mediaUrl,
+          show_on_profile: showOnProfile
+        });
+        if (error) throw error;
+      },
+
+      async deletePost(postId) {
+        const { error } = await sb.from("community_posts").delete().eq("id", postId);
+        if (error) throw error;
+      },
+
+      async togglePostReaction(postId, userId, type) {
+        const { data: existing } = await sb
+          .from("post_reactions")
+          .select("*")
+          .eq("post_id", postId)
+          .eq("user_id", userId)
+          .maybeSingle();
+
+        if (existing) {
+          if (existing.reaction_type === type) {
+            await sb.from("post_reactions").delete().eq("id", existing.id);
+          } else {
+            await sb.from("post_reactions").update({ reaction_type: type }).eq("id", existing.id);
+          }
+        } else {
+          await sb.from("post_reactions").insert({ post_id: postId, user_id: userId, reaction_type: type });
+        }
+      },
+
+      async addComment(postId, authorId, content) {
+        if (hasPunishment(AppState.currentUser, "no_comment")) {
+          throw new Error("A sua conta está impedida de comentar.");
+        }
+        if (!content || !content.trim()) return;
+        const { error } = await sb.from("post_comments").insert({
+          post_id: postId,
+          author_id: authorId,
+          content: content.trim()
+        });
+        if (error) throw error;
+      },
+
+      async reportPost(postId) {
+        const { data: post } = await sb.from("community_posts").select("reports_count").eq("id", postId).single();
+        await sb.from("community_posts").update({ reports_count: (post?.reports_count || 0) + 1 }).eq("id", postId);
+      },
+
+      async fetchCases(user) {
+        let query = sb
+          .from("legal_cases")
+          .select(`
+            *,
+            client:profiles!legal_cases_client_id_fkey(id, full_name, avatar_url),
+            responses:case_responses(id, message, is_acceptance, created_at, lawyer:profiles!case_responses_lawyer_id_fkey(id, full_name, legal_area))
+          `)
+          .order("created_at", { ascending: false });
+
+        if (user.user_type === "Constituinte") {
+          query = query.eq("client_id", user.id);
+        } else if (user.user_type === "Advogado") {
+          query = query.eq("legal_area", user.legal_area);
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        return data || [];
+      },
+
+      async createLegalCase({ clientId, targetLawyerId, legalArea, title, description }) {
+        const { error } = await sb.from("legal_cases").insert({
+          client_id: clientId,
+          target_lawyer_id: targetLawyerId || null,
+          legal_area: legalArea,
+          title: title.trim(),
+          description: description.trim(),
+          status: "Aberto"
+        });
+        if (error) throw error;
+      },
+
+      async respondToCase(caseId, lawyerId, lawyerName, message, acceptCase = false) {
+        const finalMsg = acceptCase
+          ? `Caso aceite por ${lawyerName}. Estou disponível no chat ou consulta online para avançarmos.`
+          : message.trim();
+
+        if (!finalMsg) throw new Error("Escreva uma resposta antes de enviar.");
+
+        const { error: respErr } = await sb.from("case_responses").insert({
+          case_id: caseId,
+          lawyer_id: lawyerId,
+          message: finalMsg,
+          is_acceptance: acceptCase
+        });
+        if (respErr) throw respErr;
+
+        if (acceptCase) {
+          await sb.from("legal_cases").update({ status: "Aceite", accepted_lawyer_id: lawyerId }).eq("id", caseId);
+        }
+      },
+
+      async submitLawyerReview({ lawyerId, clientId, rating, comment }) {
+        const { error } = await sb.from("lawyer_reviews").insert({
+          lawyer_id: lawyerId,
+          client_id: clientId,
+          rating: Number(rating),
+          comment: comment.trim()
+        });
+        if (error) throw error;
+      },
+
+      async fetchConversation(userId, partnerId) {
+        const { data, error } = await sb
+          .from("chat_messages")
+          .select("*")
+          .or(`and(sender_id.eq.${userId},receiver_id.eq.${partnerId}),and(sender_id.eq.${partnerId},receiver_id.eq.${userId})`)
+          .order("created_at", { ascending: true });
+        if (error) throw error;
+        return data || [];
+      },
+
+      async sendChatMessage({ senderId, receiverId, messageType, textContent, file }) {
+        if (hasPunishment(AppState.currentUser, "no_message")) {
+          throw new Error("A sua conta está impedida de enviar mensagens.");
+        }
+        if (!file && (!textContent || !textContent.trim())) {
+          throw new Error("Escreva uma mensagem ou selecione um ficheiro.");
+        }
+
+        let fileUrl = "";
+        let fileName = "";
+        if (file) {
+          const upload = await StorageService.uploadFile("chat-attachments", senderId, file);
+          fileUrl = upload.url;
+          fileName = file.name;
+        }
+
+        const finalContent =
+          messageType === "text"
+            ? textContent.trim()
+            : `[${messageType.toUpperCase()}] ${fileName || "Anexo"} ${textContent ? "- " + textContent.trim() : ""}`;
+
+        const { error } = await sb.from("chat_messages").insert({
+          sender_id: senderId,
+          receiver_id: receiverId,
+          message_type: messageType,
+          content: finalContent,
+          file_url: fileUrl,
+          file_name: fileName
+        });
+        if (error) throw error;
+
+        const receiver = AppState.profiles.find(p => p.id === receiverId);
+        if (file && receiver && receiver.user_type === "Advogado") {
+          await sb.from("admin_file_alerts").insert({
+            sender_id: senderId,
+            sender_name: AppState.currentUser?.full_name || "Utente",
+            receiver_id: receiverId,
+            receiver_name: receiver.full_name,
+            file_type: messageType,
+            file_name: fileName,
+            file_path: fileUrl,
+            bucket: "chat-attachments"
+          }).catch(() => {});
+        }
+      },
+
+      async sendDirectMessageToAdmin(senderId, senderName, message) {
+        const { error } = await sb.from("admin_messages").insert({
+          sender_id: senderId,
+          sender_name: senderName,
+          message: message.trim()
+        });
+        if (error) throw error;
+      },
+
+      async createCallSession({ callerId, calleeId, callMode, sdpOffer }) {
+        const { data, error } = await sb
+          .from("call_sessions")
+          .insert({
+            caller_id: callerId,
+            callee_id: calleeId,
+            call_mode: callMode,
+            status: "calling",
+            sdp_offer: sdpOffer || null
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async updateCallSession(callId, updates) {
+        const { error } = await sb.from("call_sessions").update(updates).eq("id", callId);
+        if (error) throw error;
+      },
+
+      async submitPaymentReceipt({ sender, recipientId, recipientRole, category, grossAmount, file }) {
+        const fileErr = validateUploadFile(file, "receipt", "Comprovativo");
+        if (fileErr) throw new Error(fileErr);
+        const upload = await StorageService.uploadFile("receipts", sender.id, file);
+        const gross = Math.max(0, Number(grossAmount) || 0);
+
+        const { error } = await sb.from("payment_receipts").insert({
+          sender_id: sender.id,
+          recipient_id: recipientId || null,
+          recipient_role: recipientRole,
+          category,
+          gross_amount: gross,
+          receipt_file_url: upload.path,
+          receipt_file_name: file.name,
+          status: recipientRole === "Advogado" ? "Enviado" : "Pendente"
+        });
+        if (error) throw error;
+
+        if (recipientRole === "Advogado" && recipientId) {
+          await sb.from("chat_messages").insert({
+            sender_id: sender.id,
+            receiver_id: recipientId,
+            message_type: "document",
+            content: `[COMPROVATIVO DE CONSULTA] ${file.name} - Valor: ${gross.toLocaleString()} Kz`,
+            file_url: upload.url,
+            file_name: file.name
+          });
+        }
+      },
+
+      async fetchUserReceipts(userId) {
+        const { data, error } = await sb
+          .from("payment_receipts")
+          .select(`
+            *,
+            sender:profiles!payment_receipts_sender_id_fkey(id, full_name, user_type),
+            recipient:profiles!payment_receipts_recipient_id_fkey(id, full_name)
+          `)
+          .or(`sender_id.eq.${userId},recipient_id.eq.${userId}`)
+          .order("created_at", { ascending: false });
+        if (error) throw error;
+        return data || [];
+      },
+
+      async fetchAdminDashboardData() {
+        const [usersRes, receiptsRes, msgsRes, alertsRes] = await Promise.all([
+          sb.from("profiles").select("*").neq("role", "admin").order("created_at", { ascending: false }),
+          sb.from("payment_receipts").select("*, sender:profiles!payment_receipts_sender_id_fkey(full_name, user_type)").order("created_at", { ascending: false }),
+          sb.from("admin_messages").select("*").order("created_at", { ascending: false }),
+          sb.from("admin_file_alerts").select("*").order("created_at", { ascending: false })
+        ]);
+        return {
+          users: usersRes.data || [],
+          receipts: receiptsRes.data || [],
+          adminMessages: msgsRes.data || [],
+          fileAlerts: alertsRes.data || []
+        };
+      },
+
+      async adminUpdateUserStatus(userId, status, reason = "") {
+        const { error } = await sb
+          .from("profiles")
+          .update({ account_status: status, status_reason: reason })
+          .eq("id", userId);
+        if (error) throw error;
+      },
+
+      async adminUpdatePunishments(userId, punishments) {
+        const updates = { punishments };
+        if (punishments.includes("block_account")) {
+          updates.account_status = "Bloqueado";
+          updates.status_reason = "Conta suspensa/banida pelo Administrador.";
+        }
+        const { error } = await sb.from("profiles").update(updates).eq("id", userId);
+        if (error) throw error;
+      },
+
+      async adminInspectUserActivity(userId) {
+        const [postsRes, chatsRes] = await Promise.all([
+          sb.from("community_posts").select("*").eq("author_id", userId).order("created_at", { ascending: false }),
+          sb.from("chat_messages")
+            .select("*, sender:profiles!chat_messages_sender_id_fkey(full_name), receiver:profiles!chat_messages_receiver_id_fkey(full_name)")
+            .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
+            .order("created_at", { ascending: false })
+            .limit(40)
+        ]);
+        return { posts: postsRes.data || [], chats: chatsRes.data || [] };
+      },
+
+      async adminValidateReceipt(receiptId, status) {
+        const { error } = await sb.from("payment_receipts").update({ status }).eq("id", receiptId);
+        if (error) throw error;
+      }
+    };
+
+    /* ============================================================================
+       6. REALTIME E CHAMADAS WEBRTC
+    ============================================================================ */
+    async function loadLoggedUserData() {
+      const user = AppState.currentUser;
+      const [profiles, posts, cases, receipts, followData] = await Promise.all([
+        DataService.fetchAllProfiles(),
+        DataService.fetchCommunityPosts(AppState.communityFilter),
+        DataService.fetchCases(user),
+        DataService.fetchUserReceipts(user.id),
+        FollowService.fetchFollowRelations(user.id)
+      ]);
+      AppState.profiles = profiles;
+      AppState.posts = posts;
+      AppState.cases = cases;
+      AppState.receipts = receipts;
+      AppState.followingIds = followData.followingIds || [];
+      AppState.followerIds = followData.followerIds || [];
+
+      const partners = profiles.filter(
+        p => p.id !== user.id && (p.user_type === "Constituinte" || p.account_status === "Aprovado")
+      );
+      if (!AppState.selectedChatPartnerId && partners.length > 0) {
+        AppState.selectedChatPartnerId = partners[0].id;
+      }
+      if (AppState.selectedChatPartnerId) {
+        AppState.chatMessages = await DataService.fetchConversation(user.id, AppState.selectedChatPartnerId);
+      }
+    }
+
+    async function loadAdminData() {
+      AppState.adminData = await AdminService.fetchDashboard(true);
+    }
+
+    function setupRealtimeSubscriptions() {
+      if (AppState.realtimeChannel) sb.removeChannel(AppState.realtimeChannel);
+      const user = AppState.currentUser;
+      if (!user) return;
+
+      AppState.realtimeChannel = sb
+        .channel("advogado-ja-realtime")
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "chat_messages" }, async (payload) => {
+          const msg = payload.new;
+          if (msg.sender_id === user.id || msg.receiver_id === user.id) {
+            if (
+              (msg.sender_id === user.id && msg.receiver_id === AppState.selectedChatPartnerId) ||
+              (msg.sender_id === AppState.selectedChatPartnerId && msg.receiver_id === user.id)
+            ) {
+              if (!AppState.chatMessages.some(m => m.id === msg.id)) {
+                AppState.chatMessages.push(msg);
+                render();
+              }
+            } else if (msg.receiver_id === user.id) {
+              showToast("Nova mensagem recebida no Chat!", "info");
+            }
+          }
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "call_sessions" }, async (payload) => {
+          const call = payload.new;
+          if (!call) return;
+          if (call.callee_id === user.id && call.status === "calling") {
+            showIncomingCallNotification(call);
+          }
+          if (AppState.webrtc.activeCallId === call.id) {
+            if (
+              call.status === "active" &&
+              call.sdp_answer &&
+              AppState.webrtc.pc &&
+              !AppState.webrtc.pc.currentRemoteDescription
+            ) {
+              await AppState.webrtc.pc.setRemoteDescription(new RTCSessionDescription(call.sdp_answer));
+            }
+            if (call.status === "ended" || call.status === "rejected") {
+              cleanupWebRTC(false);
+              closeModal();
+              showToast("Ligação encerrada.", "info");
+            }
+          }
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "community_posts" }, async () => {
+          if (user.role !== "admin" && AppState.activeAppTab === "comunidade") {
+            AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter);
+            render();
+          }
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "admin_file_alerts" }, async () => {
+          if (user.role === "admin") {
+            await loadAdminData();
+            render();
+            showToast("Novo ficheiro recebido por advogado (Auditoria).", "warning");
+          }
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "admin_messages" }, async () => {
+          if (user.role === "admin") {
+            await loadAdminData();
+            showToast("Nova mensagem direta ao Administrador!", "info");
+            render();
+          }
+        })
+        .subscribe();
+    }
+
+    async function startWebRTCCall(mode, partnerId) {
+      const user = AppState.currentUser;
+      const partner = AppState.profiles.find(p => p.id === partnerId);
+      if (!partner) return;
+
+      try {
+        const wantsVideo = mode === "video" || mode === "online";
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantsVideo }).catch(() =>
+          navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+        );
+
+        AppState.webrtc.localStream = stream;
+        const pc = new RTCPeerConnection(APP_CONFIG.ICE_SERVERS);
+        AppState.webrtc.pc = pc;
+
+        stream.getTracks().forEach(track => pc.addTrack(track, stream));
+        pc.ontrack = (event) => {
+          const remoteVid = document.getElementById("remoteMediaStream");
+          if (remoteVid && event.streams[0]) remoteVid.srcObject = event.streams[0];
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        const session = await DataService.createCallSession({
+          callerId: user.id,
+          calleeId: partner.id,
+          callMode: mode,
+          sdpOffer: offer
+        });
+
+        AppState.webrtc.activeCallId = session.id;
+        renderActiveCallModal(partner, mode, stream);
+      } catch {
+        showToast("Permita acesso ao microfone/câmara para realizar chamadas.", "error");
+      }
+    }
+
+    function showIncomingCallNotification(call) {
+      const caller = AppState.profiles.find(p => p.id === call.caller_id) || { full_name: "Utente Advogado Já" };
+      const banner = document.getElementById("incomingCallBanner");
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <div class="bg-navy text-white border-2 border-gold rounded-2xl p-4 shadow-2xl flex items-center justify-between gap-3">
+          <div>
+            <p class="text-[11px] uppercase tracking-wider text-gold font-bold">Chamada (${escapeHTML(call.call_mode)})</p>
+            <p class="font-bold text-sm">${escapeHTML(caller.full_name)}</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="acceptIncomingCall('${escapeHTML(call.id)}')" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Atender</button>
+            <button onclick="rejectIncomingCall('${escapeHTML(call.id)}')" class="px-3.5 py-2 rounded-xl bg-rose-700 text-white text-xs font-bold">Recusar</button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function acceptIncomingCall(callId) {
+      document.getElementById("incomingCallBanner").classList.add("hidden");
+      const { data: call } = await sb.from("call_sessions").select("*").eq("id", callId).single();
+      if (!call) return;
+
+      const caller = AppState.profiles.find(p => p.id === call.caller_id) || { full_name: "Utente" };
+      const wantsVideo = call.call_mode === "video" || call.call_mode === "online";
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantsVideo }).catch(() =>
+          navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+        );
+
+        AppState.webrtc.localStream = stream;
+        AppState.webrtc.activeCallId = call.id;
+
+        const pc = new RTCPeerConnection(APP_CONFIG.ICE_SERVERS);
+        AppState.webrtc.pc = pc;
+        stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+        pc.ontrack = (e) => {
+          const rv = document.getElementById("remoteMediaStream");
+          if (rv && e.streams[0]) rv.srcObject = e.streams[0];
+        };
+
+        await pc.setRemoteDescription(new RTCSessionDescription(call.sdp_offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        await DataService.updateCallSession(call.id, { status: "active", sdp_answer: answer });
+        renderActiveCallModal(caller, call.call_mode, stream);
+      } catch {
+        showToast("Não foi possível atender a chamada. Verifique permissões de áudio/vídeo.", "error");
+      }
+    }
+
+    async function rejectIncomingCall(callId) {
+      document.getElementById("incomingCallBanner").classList.add("hidden");
+      await DataService.updateCallSession(callId, { status: "rejected", ended_at: new Date().toISOString() });
+    }
+
+    function renderActiveCallModal(partner, mode, localStream) {
+      openModal(`
+        <div class="bg-navy text-white rounded-2xl p-5 text-center space-y-4">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-gold text-xs font-bold">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> Ligação Ativa (${escapeHTML(mode)})
+          </div>
+          <h3 class="text-lg font-bold">${escapeHTML(partner.full_name)}</h3>
+          <div class="relative bg-navy-dark rounded-2xl overflow-hidden border border-gold/40 aspect-video flex items-center justify-center">
+            <video id="remoteMediaStream" autoplay playsinline class="w-full h-full object-cover"></video>
+            <video id="localMediaStream" autoplay muted playsinline class="w-28 h-20 object-cover rounded-xl border-2 border-gold absolute bottom-2 right-2 bg-black"></video>
+          </div>
+          <button onclick="cleanupWebRTC(true)" class="w-full py-3 rounded-xl bg-rose-600 text-white font-bold">Encerrar Ligação</button>
+        </div>
+      `);
+      setTimeout(() => {
+        const lv = document.getElementById("localMediaStream");
+        if (lv && localStream) lv.srcObject = localStream;
+      }, 80);
+    }
+
+    async function cleanupWebRTC(notifyDb = true) {
+      if (notifyDb && AppState.webrtc.activeCallId) {
+        await DataService.updateCallSession(AppState.webrtc.activeCallId, {
+          status: "ended",
+          ended_at: new Date().toISOString()
+        }).catch(() => {});
+      }
+      if (AppState.webrtc.localStream) {
+        AppState.webrtc.localStream.getTracks().forEach(t => t.stop());
+      }
+      if (AppState.webrtc.pc) {
+        AppState.webrtc.pc.close();
+      }
+      AppState.webrtc = { pc: null, localStream: null, activeCallId: null };
+      closeModal();
+    }
+
+    /* ============================================================================
+       7. HANDLERS DE FORMULÁRIOS E NAVEGAÇÃO
+    ============================================================================ */
+    function setLang(langCode) {
+      AppState.lang = langCode;
+      localStorage.setItem("advogado_ja_lang", langCode);
+      if (AppState.currentUser) {
+        DataService.updatePreferences(AppState.currentUser.id, { preferred_lang: langCode }).catch(() => {});
+      }
+      render();
+    }
+
+    function navigate(view) {
+      AppState.activeView = view;
+      render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    async function switchAppTab(tab) {
+      AppState.activeAppTab = tab;
+      try {
+        if (tab === "comunidade") {
+          AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter);
+        }
+        if (tab === "casos") {
+          AppState.cases = await DataService.fetchCases(AppState.currentUser);
+        }
+        if (tab === "pagamentos") {
+          AppState.receipts = await DataService.fetchUserReceipts(AppState.currentUser.id);
+        }
+        if (tab === "chat" && AppState.selectedChatPartnerId) {
+          AppState.chatMessages = await DataService.fetchConversation(
+            AppState.currentUser.id,
+            AppState.selectedChatPartnerId
+          );
+        }
+      } catch (err) {
+        showToast(formatFriendlyError(err, "Erro ao carregar separador."), "error");
+      }
+      render();
+    }
+
+    async function logout() {
+      if (AppState.realtimeChannel) sb.removeChannel(AppState.realtimeChannel);
+      await AuthService.logout();
+      AppState.currentUser = null;
+      AppState.activeView = "home";
+      render();
+      showToast("Sessão encerrada.", "info");
+    }
+
+    function openSecretAdminModal() {
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between border-b pb-3">
+            <h3 class="font-bold text-navy text-lg">🔐 Acesso Administrativo</h3>
+            <button onclick="closeModal()" class="p-2 font-bold text-slate-500">✕</button>
+          </div>
+          <form onsubmit="handleAdminLoginSubmit(event)" class="space-y-3">
+            <input id="adminEmailInput" type="email" autocomplete="username" required value="${escapeHTML(APP_CONFIG.ADMIN_EMAIL || "admin@advogadoja.ao")}" placeholder="Email do Administrador" class="w-full px-4 py-3 rounded-xl border text-sm" />
+            <input id="adminPasswordInput" type="password" autocomplete="current-password" required placeholder="Palavra-passe" class="w-full px-4 py-3 rounded-xl border text-sm" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-semibold">Entrar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    async function handleAdminLoginSubmit(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A autenticar...", async () => {
+        try {
+          const email = document.getElementById("adminEmailInput")?.value || "";
+          const password = document.getElementById("adminPasswordInput")?.value || "";
+          const adminProfile = await AuthService.loginAdmin(email, password);
+          closeModal();
+          AppState.currentUser = adminProfile;
+          AppState.activeView = "admin";
+          await loadAdminData().catch(() => {});
+          setupRealtimeSubscriptions();
+          render();
+          showToast("Bem-vindo senhor Administrador Dom Soares", "success");
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    async function handleLoginSubmit(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A entrar...", async () => {
+        try {
+          const profile = await AuthService.login(
+            document.getElementById("loginEmail").value,
+            document.getElementById("loginPassword").value
+          );
+          AppState.currentUser = profile;
+          AppState.activeView = "app";
+          AppState.activeAppTab = "comunidade";
+          await loadLoggedUserData();
+          setupRealtimeSubscriptions();
+          render();
+          showToast(`Bem-vindo(a), ${profile.full_name}!`, "success");
+        } catch (err) {
+          if (err.code === "NOT_APPROVED") {
+            const isRep = err.status === "Reprovado";
+            openModal(`
+              <div class="space-y-4">
+                <div class="p-4 rounded-xl ${isRep ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-amber-50 border-amber-200 text-amber-900"} border">
+                  <h3 class="font-bold text-lg">Estado do Cadastro: ${escapeHTML(err.status)}</h3>
+                  <p class="text-sm mt-2">${isRep ? "O seu registo foi reprovado pelo Administrador. <strong>Leia nossos termos e condições.</strong>" : "Cadastro recebido, aguardando análise e validação do Administrador (taxa de 2.000 Kz)."}</p>
+                  ${err.reason ? `<p class="text-sm mt-2 bg-white/80 p-2 rounded"><strong>Justificação:</strong> ${escapeHTML(err.reason)}</p>` : ""}
+                </div>
+                <div class="flex gap-2">
+                  <button onclick="closeModal(); navigate('terms');" class="flex-1 py-2.5 rounded-xl border border-navy text-navy font-semibold">Ler Termos</button>
+                  <button onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-navy text-white font-semibold">Fechar</button>
+                </div>
+              </div>
+            `);
+          } else {
+            showToast(formatFriendlyError(err), "error");
+          }
+        }
+      });
+    }
+
+    async function handleRegisterConstituinte(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A criar conta...", async () => {
+        try {
+          const profile = await AuthService.registerConstituinte({
+            fullName: document.getElementById("cName").value,
+            phone: document.getElementById("cPhone").value,
+            email: document.getElementById("cEmail").value,
+            password: document.getElementById("cPass").value,
+            legalArea: document.getElementById("cArea").value,
+            avatarFile: document.getElementById("cPhoto").files[0]
+          });
+          AppState.currentUser = profile;
+          AppState.activeView = "app";
+          await loadLoggedUserData();
+          setupRealtimeSubscriptions();
+          render();
+          showToast("Conta de Constituinte criada gratuitamente!", "success");
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    async function handleRegisterAdvogado(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A submeter...", async () => {
+        try {
+          await AuthService.registerAdvogado({
+            fullName: document.getElementById("aName").value,
+            biNumber: document.getElementById("aBI").value,
+            phone: document.getElementById("aPhone").value,
+            email: document.getElementById("aEmail").value,
+            password: document.getElementById("aPass").value,
+            legalArea: document.getElementById("aArea").value,
+            province: document.getElementById("aProvince").value,
+            city: document.getElementById("aCity").value,
+            consultationPrice: document.getElementById("aPrice").value,
+            barLicenseNumber: document.getElementById("aCedula").value,
+            bio: document.getElementById("aBio").value,
+            iban: document.getElementById("aIban").value,
+            avatarFile: document.getElementById("aPhoto").files[0],
+            receiptFile: document.getElementById("aReceipt").files[0]
+          });
+          openModal(`
+            <div class="space-y-4 text-center">
+              <div class="w-14 h-14 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center text-2xl mx-auto">⏳</div>
+              <h3 class="text-xl font-bold text-navy">Cadastro Enviado - Estado: Pendente</h3>
+              <p class="text-sm text-slate-600">Os seus dados profissionais e o comprovativo de <strong>2.000 Kz</strong> foram enviados ao <strong>Administrador Dom Soares</strong> para validação.</p>
+              <button onclick="closeModal(); navigate('home');" class="w-full py-2.5 rounded-xl bg-navy text-white font-semibold">Voltar ao Início</button>
+            </div>
+          `);
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    function updateLiveCommissionPreview(val) {
+      const box = document.getElementById("commissionPreviewBox");
+      if (!box) return;
+      const gross = Math.max(0, Number(val) || 0);
+      box.innerHTML = `
+        <div class="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-1">
+          <p class="font-bold text-navy">Taxa de Advogado (${gross.toLocaleString()} Kz):</p>
+          <p class="text-slate-700">• Cadastro inicial: <strong>2.000 Kz</strong> • Renovação trimestral: <strong>3.000 Kz</strong> (3 em 3 meses)</p>
+        </div>
+      `;
+    }
+
+    async function handleReceiptSubmit(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A enviar...", async () => {
+        const user = AppState.currentUser;
+        const amount = document.getElementById("receiptAmount").value;
+        const file = document.getElementById("receiptUploadFile").files[0];
+
+        try {
+          if (user.user_type === "Constituinte") {
+            await DataService.submitPaymentReceipt({
+              sender: user,
+              recipientId: document.getElementById("receiptTargetLawyer").value,
+              recipientRole: "Advogado",
+              category: "Pagamento de Consulta Jurídica",
+              grossAmount: amount,
+              file
+            });
+            showToast("Comprovativo enviado ao Advogado (Pagamento direto)!", "success");
+          } else {
+            await DataService.submitPaymentReceipt({
+              sender: user,
+              recipientId: null,
+              recipientRole: "Administrador",
+              category: document.getElementById("receiptAdminCategory").value,
+              grossAmount: amount,
+              file
+            });
+            showToast("Comprovativo enviado ao Administrador!", "success");
+          }
+          AppState.receipts = await DataService.fetchUserReceipts(user.id);
+          render();
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    async function handleNewPostSubmit(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A publicar...", async () => {
+        try {
+          await DataService.createPost({
+            authorId: AppState.currentUser.id,
+            legalArea: document.getElementById("postArea").value,
+            content: document.getElementById("postContent").value,
+            mediaType: document.getElementById("postMediaType").value,
+            mediaFile: document.getElementById("postMediaFile").files[0],
+            showOnProfile: document.getElementById("postShowProfile").checked
+          });
+          AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter);
+          render();
+          showToast("Publicação partilhada!", "success");
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    let chatAudioRecorder = null;
+    let chatAudioChunks = [];
+
+    async function handleChatAttachment(partnerId, messageType, inputId) {
+      try {
+        const input = document.getElementById(inputId);
+        const file = input?.files?.[0];
+        if (!file) return showToast("Selecione primeiro um ficheiro.", "warning");
+        await DataService.sendChatMessage({
+          senderId: AppState.currentUser.id,
+          receiverId: partnerId,
+          messageType,
+          textContent: "",
+          file
+        });
+        input.value = "";
+        AppState.chatMessages = await DataService.fetchConversation(AppState.currentUser.id, partnerId);
+        render();
+        showToast("Ficheiro enviado.", "success");
+      } catch (err) {
+        showToast(formatFriendlyError(err, "Não foi possível enviar o ficheiro."), "error");
+      }
+    }
+
+    async function toggleChatAudioRecording(partnerId) {
+      try {
+        if (chatAudioRecorder && chatAudioRecorder.state === "recording") {
+          chatAudioRecorder.stop();
+          return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+          return showToast("Este navegador não suporta gravação de áudio. Use o botão Anexar áudio.", "error");
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        chatAudioChunks = [];
+        chatAudioRecorder = new MediaRecorder(stream);
+        chatAudioRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size) chatAudioChunks.push(event.data);
+        };
+        chatAudioRecorder.onstop = async () => {
+          stream.getTracks().forEach(track => track.stop());
+          try {
+            const blob = new Blob(chatAudioChunks, { type: chatAudioRecorder.mimeType || "audio/webm" });
+            if (!blob.size) throw new Error("A gravação ficou vazia.");
+            const extension = blob.type.includes("mp4") ? "m4a" : "webm";
+            const audioFile = new File([blob], `mensagem-audio-${Date.now()}.${extension}`, { type: blob.type });
+            await DataService.sendChatMessage({
+              senderId: AppState.currentUser.id,
+              receiverId: partnerId,
+              messageType: "audio",
+              textContent: "Mensagem de voz",
+              file: audioFile
+            });
+            AppState.chatMessages = await DataService.fetchConversation(AppState.currentUser.id, partnerId);
+            render();
+            showToast("Áudio enviado.", "success");
+          } catch (err) {
+            showToast(formatFriendlyError(err, "Não foi possível enviar o áudio."), "error");
+          }
+        };
+        chatAudioRecorder.start();
+        showToast("A gravar áudio. Toque novamente em Parar e enviar quando terminar.", "info");
+        const button = document.getElementById("chatRecordAudioButton");
+        if (button) {
+          button.textContent = "⏹ Parar e enviar áudio";
+          button.classList.add("bg-rose-700");
+        }
+      } catch {
+        showToast("Permita o acesso ao microfone para gravar áudio.", "error");
+      }
+    }
+
+    async function handleChatSend(e, partnerId) {
+      e.preventDefault();
+      const btn = e.submitter;
+      await runWithButtonLock(btn, "A enviar...", async () => {
+        try {
+          await DataService.sendChatMessage({
+            senderId: AppState.currentUser.id,
+            receiverId: partnerId,
+            messageType: "text",
+            textContent: document.getElementById("chatTextInput").value,
+            file: null
+          });
+          document.getElementById("chatTextInput").value = "";
+          AppState.chatMessages = await DataService.fetchConversation(AppState.currentUser.id, partnerId);
+          render();
+        } catch (err) {
+          showToast(formatFriendlyError(err), "error");
+        }
+      });
+    }
+
+    /* ============================================================================
+       8. RENDERIZAÇÃO DA INTERFACE
+    ============================================================================ */
+    function renderLanguageSelector() {
+      return `
+        <select onchange="setLang(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-navy text-xs font-semibold">
+          ${Object.entries(TRANSLATIONS).map(([code, obj]) => `
+            <option value="${code}" ${AppState.lang === code ? "selected" : ""}>${obj.name}</option>
+          `).join("")}
+        </select>
+      `;
+    }
+
+    function renderHomeView() {
+      return `
+        <header class="bg-navy text-white shadow-lg border-b-2 border-gold sticky top-0 z-30">
+          <div class="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              <div class="w-11 h-11 rounded-xl bg-navy-dark border border-gold text-gold font-extrabold flex items-center justify-center text-xl">⚖️</div>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h1 class="text-xl sm:text-2xl font-extrabold text-white">Advogado Já</h1>
+                  <button onclick="openSecretAdminModal()" title="Acesso restrito" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-gold/25 border border-gold/40 text-xs flex items-center justify-center">🔐</button>
+                </div>
+                <p class="text-[11px] text-gold font-medium">Angola • Ordem, Justiça & Defesa</p>
+              </div>
+            </div>
+            <div>${renderLanguageSelector()}</div>
+          </div>
+        </header>
+
+        <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-8 sm:py-12 flex flex-col justify-center">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+            <div class="lg:col-span-7 space-y-5">
+              <span class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-navy text-gold border border-gold/50 text-xs font-bold">
+                ${t("offerDemandBadge")}
+              </span>
+              <h2 class="text-3xl sm:text-4xl font-extrabold text-navy-dark leading-tight">
+                A ligação direta entre <span class="text-navy">Constituintes</span> e <span class="text-gold-dark">Advogados</span> em Angola.
+              </h2>
+              <p class="text-slate-700 text-base leading-relaxed">${t("welcomeSubtitle")}</p>
+              <div class="grid grid-cols-3 gap-3 pt-2">
+                <div class="bg-white p-3.5 rounded-2xl border border-parchment-border shadow-sm">
+                  <p class="text-xs text-slate-500">Constituintes</p>
+                  <p class="font-bold text-navy text-sm mt-0.5">100% Livre (Grátis)</p>
+                </div>
+                <div class="bg-white p-3.5 rounded-2xl border border-parchment-border shadow-sm">
+                  <p class="text-xs text-slate-500">Consultas</p>
+                  <p class="font-bold text-navy text-sm mt-0.5">Voz, Vídeo & Chat</p>
+                </div>
+                <div class="bg-white p-3.5 rounded-2xl border border-parchment-border shadow-sm">
+                  <p class="text-xs text-slate-500">Ciclo</p>
+                  <p class="font-bold text-navy text-sm mt-0.5">Renovação 3M</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-5 bg-white rounded-3xl shadow-xl border-2 border-parchment-border p-6 sm:p-8 space-y-4">
+              <div class="text-center pb-3 border-b border-parchment-border">
+                <div class="w-10 h-10 rounded-full bg-navy text-gold flex items-center justify-center mx-auto mb-2 text-lg border border-gold">⚖️</div>
+                <h3 class="text-2xl font-bold text-navy">Advogado Já</h3>
+                <p class="text-xs text-slate-500 mt-1">Plataforma Jurídica em Tempo Real</p>
+              </div>
+              <button onclick="navigate('login')" class="w-full py-3.5 px-5 rounded-2xl bg-navy hover:bg-navy-light text-white border border-gold/40 font-bold text-sm shadow-md">
+                ${t("login")}
+              </button>
+              <button onclick="navigate('register_choice')" class="w-full py-3.5 px-5 rounded-2xl bg-gold hover:bg-gold-light text-navy-dark font-extrabold text-sm shadow-md">
+                Pedir ajuda jurídica / Cadastrar-me
+              </button>
+              <div class="pt-3 border-t border-parchment-border space-y-2">
+                <button onclick="navigate('about')" class="w-full py-2.5 px-4 rounded-xl bg-parchment border border-parchment-border text-navy font-semibold text-xs flex justify-between">
+                  <span>${t("about")}</span><span>→</span>
+                </button>
+                <button onclick="navigate('terms')" class="w-full py-2.5 px-4 rounded-xl bg-parchment border border-parchment-border text-navy font-semibold text-xs flex justify-between">
+                  <span>${t("terms")}</span><span>→</span>
+                </button>
+                <button onclick="navigate('privacy')" class="w-full py-2.5 px-4 rounded-xl bg-parchment border border-parchment-border text-navy font-semibold text-xs flex justify-between">
+                  <span>${t("privacy")}</span><span>→</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
+      `;
+    }
+
+    function renderSubPageWrapper(title, contentHtml) {
+      return `
+        <header class="bg-navy text-white shadow">
+          <div class="max-w-3xl mx-auto px-4 py-4 flex items-center justify-between">
+            <button onclick="navigate('home')" class="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold">← Voltar</button>
+            <h1 class="font-extrabold text-base sm:text-lg text-gold">Advogado Já</h1>
+            <div>${renderLanguageSelector()}</div>
+          </div>
+        </header>
+        <main class="flex-1 max-w-3xl w-full mx-auto px-4 py-6">
+          <div class="bg-white rounded-3xl shadow-lg border border-slate-200 p-6 sm:p-8">
+            <h2 class="text-xl font-extrabold text-navy mb-4">${escapeHTML(title)}</h2>
+            ${contentHtml}
+          </div>
+        </main>
+      `;
+    }
+
+    function renderLoginView() {
+      return renderSubPageWrapper(t("login"), `
+        <form onsubmit="handleLoginSubmit(event)" class="space-y-4">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Email</label>
+            <input id="loginEmail" type="email" required placeholder="exemplo@email.ao" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Palavra-passe</label>
+            <input id="loginPassword" type="password" required placeholder="••••••" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div class="flex justify-end">
+            <button type="button" onclick="openForgotPasswordModal()" class="text-xs font-semibold text-navy hover:underline">
+              Esqueci a palavra-passe
+            </button>
+          </div>
+          <button type="submit" class="w-full py-3.5 rounded-2xl bg-navy text-white font-bold text-sm shadow">Entrar</button>
+        </form>
+        <div class="mt-6 pt-5 border-t border-slate-200 text-center">
+          <button onclick="navigate('register_choice')" class="w-full py-3 rounded-2xl bg-gold text-navy font-extrabold text-sm">${t("createAccount")}</button>
+        </div>
+      `);
+    }
+
+    function openForgotPasswordModal() {
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between border-b pb-3">
+            <h3 class="font-bold text-navy text-lg">Recuperar Palavra-passe</h3>
+            <button onclick="closeModal()" class="p-2 font-bold text-slate-500">✕</button>
+          </div>
+          <form onsubmit="event.preventDefault(); AuthService.sendPasswordReset(document.getElementById('recEmail').value).then(() => { closeModal(); showToast('Email de recuperação enviado!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+            <input id="recEmail" type="email" required placeholder="Email registado" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-semibold">Enviar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function renderRegisterChoiceView() {
+      return renderSubPageWrapper(t("createAccount"), `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <button onclick="navigate('register_constituinte')" class="p-6 rounded-2xl border-2 border-slate-200 hover:border-navy bg-slate-50 text-left space-y-2">
+            <span class="text-3xl">👤</span>
+            <h3 class="text-lg font-extrabold text-navy">Sou Constituinte</h3>
+            <p class="text-xs text-slate-600">Publique casos jurídicos e realize consultas presenciais ou online.</p>
+            <span class="inline-block px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">100% Grátis</span>
+          </button>
+          <button onclick="navigate('register_advogado')" class="p-6 rounded-2xl border-2 border-slate-200 hover:border-gold bg-slate-50 text-left space-y-2">
+            <span class="text-3xl">⚖️</span>
+            <h3 class="text-lg font-extrabold text-navy">Sou Advogado</h3>
+            <p class="text-xs text-slate-600">Atenda clientes na sua área, receba consultas diretamente e apoie o desenvolvimento da plataforma.</p>
+            <span class="inline-block px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">Inscrição: 2.000 Kz</span>
+          </button>
+        </div>
+      `);
+    }
+
+    function renderRegisterConstituinteView() {
+      return renderSubPageWrapper("Criar Conta - Sou Constituinte (100% Grátis)", `
+        <form onsubmit="handleRegisterConstituinte(event)" class="space-y-4">
+          <input id="cName" type="text" required placeholder="Nome completo *" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+          <input id="cPhone" type="tel" required placeholder="Telefone / WhatsApp (+244) *" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+          <input id="cEmail" type="email" required placeholder="Email (login) *" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+          <input id="cPass" type="password" minlength="6" required placeholder="Palavra-passe (mín. 6 caracteres) *" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+          <select id="cArea" required class="w-full px-4 py-2.5 rounded-xl border text-sm bg-white">
+            ${LEGAL_AREAS.map(a => `<option value="${a}">${a}</option>`).join("")}
+          </select>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Foto de Perfil (Obrigatória • JPG/PNG/WebP até 2 MB) *</label>
+            <input id="cPhoto" type="file" accept="image/jpeg,image/png,image/webp" required class="w-full text-xs" />
+          </div>
+          <label class="flex items-center gap-2 p-3 rounded-xl bg-slate-50 border text-xs font-semibold text-navy">
+            <input type="checkbox" required class="accent-navy" /> Aceito Termos, Privacidade e Políticas.
+          </label>
+          <button type="submit" class="w-full py-3.5 rounded-2xl bg-navy text-white font-bold text-sm">Criar conta</button>
+        </form>
+      `);
+    }
+
+    function renderRegisterAdvogadoView() {
+      return renderSubPageWrapper("Criar Conta - Sou Advogado", `
+        <div class="mb-4 p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs space-y-1">
+          <p class="font-bold text-navy">🏦 Dados Bancários para Taxa de Cadastro (2.000 Kz)</p>
+          <p><strong>Titular:</strong> ${escapeHTML(APP_CONFIG.BANK_DETAILS.holder)}</p>
+          <p><strong>IBAN:</strong> <code>${escapeHTML(APP_CONFIG.BANK_DETAILS.iban)}</code></p>
+          <p><strong>Banco Atlântico:</strong> <code>${escapeHTML(APP_CONFIG.BANK_DETAILS.atlantico)}</code></p>
+        </div>
+        <form onsubmit="handleRegisterAdvogado(event)" class="space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input id="aName" type="text" required placeholder="Nome completo *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aBI" type="text" required placeholder="Número do Bilhete de Identidade *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aPhone" type="tel" required placeholder="Telefone / WhatsApp *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aEmail" type="email" required placeholder="Email profissional *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aPass" type="password" minlength="6" required placeholder="Palavra-passe (mín. 6 letras) *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <select id="aArea" required class="px-3.5 py-2.5 rounded-xl border text-sm bg-white">
+              ${LEGAL_AREAS.map(a => `<option value="${a}">${a}</option>`).join("")}
+            </select>
+            <input id="aProvince" type="text" required placeholder="Província *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aCity" type="text" required placeholder="Cidade *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aPrice" type="number" min="1000" required placeholder="Preço da consulta (Kz) *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+            <input id="aCedula" type="text" required placeholder="Número da cédula da ordem *" class="px-3.5 py-2.5 rounded-xl border text-sm" />
+          </div>
+          <input id="aIban" type="text" required placeholder="IBAN para recebimentos *" class="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
+          <textarea id="aBio" rows="3" required placeholder="Mini Biografia Profissional *" class="w-full p-3 rounded-xl border text-sm"></textarea>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold mb-1">Fotografia do perfil (até 2 MB) *</label>
+              <input id="aPhoto" type="file" accept="image/jpeg,image/png,image/webp" required class="w-full text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold mb-1">Comprovativo 2.000 Kz (Foto/PDF até 5 MB) *</label>
+              <input id="aReceipt" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required class="w-full text-xs" />
+            </div>
+          </div>
+          <label class="flex items-center gap-2 p-3 rounded-xl bg-slate-50 border text-xs font-semibold text-navy">
+            <input type="checkbox" required class="accent-navy" /> Aceito Termos, Privacidade e Políticas.
+          </label>
+          <button type="submit" class="w-full py-3.5 rounded-2xl bg-navy text-white font-bold text-sm">Criar conta</button>
+        </form>
+      `);
+    }
+
+    /* ---------------- PAINEL DO ADMINISTRADOR ---------------- */
+    function renderAdminPanel() {
+      const { users, adminMessages, fileAlerts } = AppState.adminData;
+      const pendentes = users.filter(u => u.user_type === "Advogado" && u.account_status === "Pendente").length;
+
+      return `
+        <header class="bg-navy text-white shadow-lg sticky top-0 z-30">
+          <div class="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+            <div>
+              <span class="text-[11px] uppercase tracking-widest text-gold font-bold">Painel Administrativo Advogado Já</span>
+              <h1 class="text-lg sm:text-xl font-extrabold">Bem-vindo senhor Administrador Dom Soares</h1>
+            </div>
+            <button onclick="logout()" class="px-4 py-2 rounded-xl bg-rose-700 text-white text-xs font-bold">Sair</button>
+          </div>
+        </header>
+
+        <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-6">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="bg-white p-4 rounded-2xl border"><p class="text-xs text-slate-500">Utilizadores</p><p class="text-2xl font-extrabold text-navy">${users.length}</p></div>
+            <div class="bg-white p-4 rounded-2xl border"><p class="text-xs text-slate-500">Constituintes</p><p class="text-2xl font-extrabold text-navy">${users.filter(u => u.user_type === "Constituinte").length}</p></div>
+            <div class="bg-white p-4 rounded-2xl border"><p class="text-xs text-slate-500">Advogados</p><p class="text-2xl font-extrabold text-gold-dark">${users.filter(u => u.user_type === "Advogado").length}</p></div>
+            <div class="bg-white p-4 rounded-2xl border"><p class="text-xs text-slate-500">Pendentes</p><p class="text-2xl font-extrabold text-amber-600">${pendentes}</p></div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <button onclick="AppState.activeAdminTab='users'; render();" class="p-3.5 rounded-2xl text-xs font-bold text-left border ${AppState.activeAdminTab === "users" ? "bg-navy text-white" : "bg-white text-navy"}">1- Lista de Utilizadores</button>
+            <button onclick="AppState.activeAdminTab='requests'; render();" class="p-3.5 rounded-2xl text-xs font-bold text-left border ${AppState.activeAdminTab === "requests" ? "bg-navy text-white" : "bg-white text-navy"}">2- Pedidos de Adesão (${pendentes})</button>
+            <button onclick="AppState.activeAdminTab='receipts'; render();" class="p-3.5 rounded-2xl text-xs font-bold text-left border ${AppState.activeAdminTab === "receipts" ? "bg-navy text-white" : "bg-white text-navy"}">3- Comprovativos (2k / 3k)</button>
+            <button onclick="AppState.activeAdminTab='notifications'; render();" class="p-3.5 rounded-2xl text-xs font-bold text-left border ${AppState.activeAdminTab === "notifications" ? "bg-navy text-white" : "bg-white text-navy"}">4- Mensagens & Alertas (${adminMessages.length + fileAlerts.length})</button>
+          </div>
+
+          ${renderAdminTabBody()}
+        </main>
+      `;
+    }
+
+    function renderAdminTabBody() {
+      const { users, receipts, adminMessages, fileAlerts } = AppState.adminData;
+
+      if (AppState.activeAdminTab === "users") {
+        return `
+          <div class="bg-white rounded-3xl border p-5 space-y-3">
+            <h2 class="font-extrabold text-navy text-lg">Utilizadores Registados (${users.length})</h2>
+            <div class="divide-y">
+              ${users.map(u => `
+                <div class="py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex items-center gap-3">
+                    <button type="button" onclick="openAdminInspectModal('${escapeHTML(u.id)}')" aria-label="Ver perfil e publicações de ${escapeHTML(u.full_name)}"><img src="${safeAvatar(u.avatar_url)}" class="w-10 h-10 rounded-full object-cover" /></button>
+                    <div>
+                      <p class="font-bold text-navy text-sm">${escapeHTML(u.full_name)} (${escapeHTML(u.user_type)})</p>
+                      <p class="text-xs text-slate-500">BI: ${escapeHTML(u.bi_number)} • Área: ${escapeHTML(u.legal_area)} • Estado: <strong>${escapeHTML(u.account_status)}</strong></p>
+                    </div>
+                  </div>
+                  <div class="flex gap-2">
+                    <button onclick="openAdminInspectModal('${escapeHTML(u.id)}')" class="px-3 py-1.5 rounded-xl bg-navy text-white text-xs font-semibold">Perfil/Publicações</button>
+                    <button onclick="openAdminReplyModal('${escapeHTML(u.id)}', '${escapeHTML(u.full_name || "Utente")}')" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold">Contactar</button>
+                    <button onclick="openAdminDecisionModal('${escapeHTML(u.id)}', 'Bloqueado')" class="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold">Bloquear</button>
+                    <button onclick="openAdminBanModal('${escapeHTML(u.id)}')" class="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-semibold">Banir</button>
+                  </div>
+                </div>
+              `).join("") || `<p class="text-xs text-slate-500 py-4">Sem utilizadores registados.</p>`}
+            </div>
+          </div>
+        `;
+      }
+
+      if (AppState.activeAdminTab === "requests") {
+        const lawyers = users.filter(u => u.user_type === "Advogado");
+        return `
+          <div class="bg-white rounded-3xl border p-5 space-y-4">
+            <h2 class="font-extrabold text-navy text-lg">Pedidos de Adesão dos Advogados</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${lawyers.map(adv => `
+                <div class="p-4 rounded-2xl border space-y-2 bg-slate-50">
+                  <div class="flex justify-between items-center">
+                    <p class="font-bold text-navy text-sm">${escapeHTML(adv.full_name)}</p>
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">${escapeHTML(adv.account_status)}</span>
+                  </div>
+                  <p class="text-xs text-slate-600">Cédula: ${escapeHTML(adv.bar_license_number)} • BI: ${escapeHTML(adv.bi_number)} • Consulta: ${Number(adv.consultation_price || 0).toLocaleString()} Kz</p>
+                  <div class="flex flex-wrap gap-2 pt-2">
+                    ${adv.registration_receipt_path ? `
+                      <button onclick="openSignedFile('receipts', '${escapeHTML(adv.registration_receipt_path)}')" class="px-3 py-1.5 rounded-xl bg-slate-200 text-navy text-xs font-bold">Ver Comprovativo</button>
+                    ` : ""}
+                    <button onclick="runWithButtonLock(this, 'A aprovar...', async () => { try { await AdminService.approveLawyer('${escapeHTML(adv.id)}'); await loadAdminData(); render(); showToast('Advogado Aprovado!', 'success'); } catch (e) { showToast(formatFriendlyError(e), 'error'); } })" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold">Aprovar</button>
+                    <button onclick="openAdminDecisionModal('${escapeHTML(adv.id)}', 'Reprovado')" class="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-bold">Reprovar</button>
+                  </div>
+                </div>
+              `).join("") || `<p class="text-xs text-slate-500">Sem pedidos de advogados.</p>`}
+            </div>
+          </div>
+        `;
+      }
+
+      if (AppState.activeAdminTab === "receipts") {
+        return `
+          <div class="bg-white rounded-3xl border p-5 space-y-3">
+            <h2 class="font-extrabold text-navy text-lg">Comprovativos e Taxas de Advogados (2.000 Kz / 3.000 Kz)</h2>
+            <div class="divide-y">
+              ${receipts.map(r => `
+                <div class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <p class="font-bold text-navy">${escapeHTML(r.sender?.full_name || "Utente")} - ${escapeHTML(r.category)}</p>
+                    <p class="text-slate-600">Valor: <strong>${Number(r.gross_amount || 0).toLocaleString()} Kz</strong> • Categoria: <strong>${escapeHTML(r.category || "")}</strong></p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    ${r.receipt_file_url ? `<button onclick="openSignedFile('receipts', '${escapeHTML(r.receipt_file_url)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-200 text-navy font-bold">Ficheiro</button>` : ""}
+                    <span class="px-2.5 py-1 rounded-full bg-slate-100 font-bold">${escapeHTML(r.status)}</span>
+                    <button onclick="runWithButtonLock(this, 'A validar...', async () => { try { await AdminService.validateReceipt('${escapeHTML(r.id)}', 'Validado', '${escapeHTML(r.sender_id || "")}'); await loadAdminData(); render(); showToast('Validado!', 'success'); } catch (e) { showToast(formatFriendlyError(e), 'error'); } })" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-bold">Validar</button>
+                    <button onclick="runWithButtonLock(this, 'A reprovar...', async () => { try { await AdminService.validateReceipt('${escapeHTML(r.id)}', 'Reprovado', '${escapeHTML(r.sender_id || "")}'); await loadAdminData(); render(); showToast('Reprovado.', 'warning'); } catch (e) { showToast(formatFriendlyError(e), 'error'); } })" class="px-3 py-1.5 rounded-xl bg-rose-700 text-white font-bold">Reprovar</button>
+                  </div>
+                </div>
+              `).join("") || `<p class="text-xs text-slate-500 py-4">Sem comprovativos submetidos.</p>`}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-white rounded-3xl border p-5 space-y-3">
+            <h3 class="font-extrabold text-navy text-base">📎 Alertas Automáticos de Ficheiros Recebidos por Advogados</h3>
+            ${fileAlerts.map(a => `
+              <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs flex items-center justify-between gap-2">
+                <div>
+                  <p class="font-bold text-navy">${escapeHTML(a.file_type)}: ${escapeHTML(a.file_name)}</p>
+                  <p>${escapeHTML(a.sender_name)} → ${escapeHTML(a.receiver_name)} (${formatDate(a.created_at)})</p>
+                </div>
+                <button type="button" onclick="openAdminAlertFile('${escapeHTML(a.id)}')" class="shrink-0 px-3 py-1.5 rounded-xl bg-navy text-white font-bold">Consultar</button>
+              </div>
+            `).join("") || `<p class="text-xs text-slate-500">Sem alertas registados.</p>`}
+          </div>
+          <div class="bg-white rounded-3xl border p-5 space-y-3">
+            <h3 class="font-extrabold text-navy text-base">✉️ Mensagens Diretas dos Utentes</h3>
+            ${adminMessages.map(m => `
+              <div class="p-3 rounded-xl bg-slate-50 border text-xs flex items-start justify-between gap-2">
+                <div>
+                  <p class="font-bold text-navy">${escapeHTML(m.sender_name)} • ${formatDate(m.created_at)}</p>
+                  <p class="text-slate-700 mt-1">${escapeHTML(m.message)}</p>
+                </div>
+                <button type="button" onclick="openAdminReplyModal('${escapeHTML(m.sender_id)}', '${escapeHTML(m.sender_name || "Utente")}')" class="shrink-0 px-3 py-1.5 rounded-xl bg-navy text-white font-semibold">
+                  Responder
+                </button>
+              </div>
+            `).join("") || `<p class="text-xs text-slate-500">Sem mensagens diretas.</p>`}
+          </div>
+        </div>
+      `;
+    }
+
+    async function openAdminAlertFile(alertId) {
+      const alert = (AppState.adminData.fileAlerts || []).find(a => String(a.id) === String(alertId));
+      if (!alert) return showToast("Alerta não encontrado.", "error");
+      const url = await AdminService.resolveAlertFileUrl(alert);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      else showToast("Ficheiro indisponível ou sem permissão RLS no bucket.", "error");
+    }
+
+    async function openSignedFile(bucket, path) {
+      const url = await StorageService.getFileUrl(bucket, path);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      else showToast("Não foi possível abrir o ficheiro.", "error");
+    }
+
+    function openAdminDecisionModal(userId, actionType) {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">${actionType === "Reprovado" ? "Reprovar Registo" : "Bloquear Utente"}</h3>
+          <form onsubmit="event.preventDefault(); runWithButtonLock(this.querySelector('button[type=submit]'), 'A guardar...', async () => { try { await AdminService.setStatus('${escapeHTML(userId)}', '${escapeHTML(actionType)}', document.getElementById('decReason').value); closeModal(); await loadAdminData(); render(); showToast('Estado atualizado.', 'success'); } catch (e) { showToast(formatFriendlyError(e), 'error'); } });" class="space-y-3">
+            <textarea id="decReason" rows="3" required placeholder="Justificação obrigatória..." class="w-full p-3 rounded-xl border text-sm"></textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-700 text-white font-bold text-sm">Confirmar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openAdminBanModal(userId) {
+      const user = AppState.adminData.users.find(u => u.id === userId);
+      const opts = [
+        { code: "block_account", label: "Bloquear conta totalmente" },
+        { code: "no_message", label: "Impedir mandar mensagens" },
+        { code: "no_publish", label: "Impedir publicar" },
+        { code: "no_view_posts", label: "Impedir ver publicações" },
+        { code: "no_comment", label: "Impedir comentar" },
+        { code: "no_view_photos", label: "Impedir ver fotos" }
+      ];
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Punições - ${escapeHTML(user?.full_name)}</h3>
+          <form onsubmit="event.preventDefault(); const sel = Array.from(this.querySelectorAll('input:checked')).map(i => i.value); runWithButtonLock(this.querySelector('button[type=submit]'), 'A aplicar...', async () => { try { await AdminService.setPunishments('${escapeHTML(userId)}', sel); closeModal(); await loadAdminData(); render(); showToast('Punições aplicadas.', 'success'); } catch (e) { showToast(formatFriendlyError(e), 'error'); } });" class="space-y-2">
+            ${opts.map(o => `
+              <label class="flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold">
+                <input type="checkbox" value="${o.code}" ${hasPunishment(user, o.code) ? "checked" : ""} /> ${o.label}
+              </label>
+            `).join("")}
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm mt-3">Aplicar Punições</button>
+          </form>
+        </div>
+      `);
+    }
+
+    async function openAdminInspectModal(userId) {
+      const user = AppState.adminData.users.find(u => u.id === userId);
+      const { posts, chats } = await DataService.adminInspectUserActivity(userId);
+      openModal(`
+        <div class="space-y-3 text-xs">
+          <div class="flex justify-between items-center border-b pb-2">
+            <div class="flex items-center gap-2.5">
+              <a href="${escapeHTML(user?.avatar_url || safeAvatar(user?.avatar_url))}" target="_blank" rel="noopener noreferrer"><img src="${safeAvatar(user?.avatar_url)}" class="w-16 h-16 rounded-full object-cover border-2 border-gold" /></a>
+              <div>
+                <h3 class="font-bold text-navy text-base">${escapeHTML(user?.full_name || "Utilizador")}</h3>
+                <p class="text-slate-500">${escapeHTML(user?.user_type || "")} • Estado: <strong>${escapeHTML(user?.account_status || "")}</strong></p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="font-bold text-slate-500">✕</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-50 p-3 rounded-xl border">
+            <p><strong>Email:</strong> ${escapeHTML(user?.email || "-")}</p>
+            <p><strong>Telefone:</strong> ${escapeHTML(user?.phone || "-")}</p>
+            <p><strong>BI:</strong> ${escapeHTML(user?.bi_number || "-")}</p>
+            <p><strong>Área Jurídica:</strong> ${escapeHTML(user?.legal_area || "-")}</p>
+            ${user?.bar_license_number ? `<p><strong>Cédula:</strong> ${escapeHTML(user.bar_license_number)}</p>` : ""}
+            ${user?.province || user?.city ? `<p><strong>Localização:</strong> ${escapeHTML(user?.city || "")} ${user?.province ? `(${escapeHTML(user.province)})` : ""}</p>` : ""}
+            ${user?.consultation_price ? `<p><strong>Consulta:</strong> ${Number(user.consultation_price).toLocaleString()} Kz</p>` : ""}
+            ${user?.iban ? `<p class="sm:col-span-2"><strong>IBAN:</strong> ${escapeHTML(user.iban)}</p>` : ""}
+            ${user?.bio ? `<p class="sm:col-span-2"><strong>Bio:</strong> ${escapeHTML(user.bio)}</p>` : ""}
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="openAdminReplyModal('${escapeHTML(userId)}', '${escapeHTML(user?.full_name || "Utente")}')" class="px-3 py-2 rounded-xl bg-navy text-white text-xs font-bold">✉️ Contactar este utente</button>
+          </div>
+          <h4 class="font-bold text-navy">Publicações (${posts.length})</h4>
+          <div class="max-h-64 overflow-y-auto space-y-2">
+            ${posts.map(p => `
+              <div class="p-3 bg-slate-50 rounded-xl border space-y-2">
+                <p class="text-slate-800">${escapeHTML(p.content || "Sem texto na publicação.")}</p>
+                <p class="text-[10px] text-slate-500">${escapeHTML(p.legal_area || "Área não indicada")} • ${formatDate(p.created_at)}</p>
+                ${p.media_url && p.media_type === "image" ? `<a href="${escapeHTML(p.media_url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHTML(p.media_url)}" alt="Imagem da publicação" class="max-h-48 max-w-full rounded-lg object-contain" /></a>` : ""}
+                ${p.media_url && p.media_type === "video" ? `<video controls preload="metadata" src="${escapeHTML(p.media_url)}" class="max-h-48 max-w-full rounded-lg"></video>` : ""}
+                ${p.media_url && p.media_type !== "image" && p.media_type !== "video" ? `<a href="${escapeHTML(p.media_url)}" target="_blank" rel="noopener noreferrer" class="underline text-navy">Abrir ficheiro da publicação</a>` : ""}
+              </div>
+            `).join("") || "Sem publicações."}
+          </div>
+          <h4 class="font-bold text-navy">Mensagens (${chats.length})</h4>
+          <div class="max-h-28 overflow-y-auto space-y-1">
+            ${chats.map(c => `<div class="p-2 bg-slate-50 rounded border"><strong>${escapeHTML(c.sender?.full_name)} → ${escapeHTML(c.receiver?.full_name)}:</strong> ${escapeHTML(c.content)}</div>`).join("") || "Sem mensagens."}
+          </div>
+        </div>
+      `);
+    }
+
+    function openAdminReplyModal(targetUserId, targetUserName) {
+      if (!targetUserId) {
+        return showToast("Não foi possível identificar o utilizador.", "error");
+      }
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex justify-between items-center border-b pb-2">
+            <h3 class="font-bold text-navy text-base">Responder a ${escapeHTML(targetUserName)}</h3>
+            <button type="button" onclick="closeModal()" class="font-bold text-slate-500">✕</button>
+          </div>
+          <form onsubmit="event.preventDefault(); sendAdminReplyToUser('${escapeHTML(targetUserId)}');" class="space-y-3">
+            <textarea id="adminReplyText" rows="4" required placeholder="Escreva a resposta para este utilizador..." class="w-full p-3 rounded-xl border text-sm"></textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Enviar Resposta</button>
+          </form>
+        </div>
+      `);
+    }
+
+    async function sendAdminReplyToUser(targetUserId) {
+      try {
+        const adminId = AppState.currentUser?.id;
+        const text = (document.getElementById("adminReplyText")?.value || "").trim();
+        if (!text) return showToast("Escreva uma mensagem antes de enviar.", "error");
+        if (!adminId) return showToast("Sessão de administrador não encontrada.", "error");
+
+        await DataService.sendChatMessage({
+          senderId: adminId,
+          receiverId: targetUserId,
+          messageType: "text",
+          textContent: `[Resposta da Administração] ${text}`,
+          file: null
+        });
+        closeModal();
+        showToast("Resposta enviada ao utilizador!", "success");
+      } catch (err) {
+        showToast(formatFriendlyError(err, "Erro ao enviar resposta."), "error");
+      }
+    }
+
+    /* ---------------- APLICAÇÃO PRINCIPAL (UTILIZADOR LOGADO) ---------------- */
+    function renderLoggedApp() {
+      const user = AppState.currentUser;
+      const tabs = [
+        { id: "comunidade", label: t("community"), icon: "🏛️" },
+        { id: "casos", label: t("casesSearch"), icon: "📁" },
+        { id: "chat", label: t("chatOnline"), icon: "💬" },
+        { id: "pagamentos", label: t("payments"), icon: "💳" },
+        { id: "perfil", label: t("profile"), icon: "👤" },
+        { id: "definicoes", label: t("settings"), icon: "⚙️" }
+      ];
+
+      return `
+        <header class="bg-navy text-white shadow-md border-b-2 border-gold sticky top-0 z-30">
+          <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-navy-dark border border-gold text-gold font-extrabold flex items-center justify-center text-lg">⚖️</div>
+              <div>
+                <h1 class="font-extrabold text-base sm:text-lg leading-none">Advogado Já</h1>
+                <span class="text-[11px] text-gold">${escapeHTML(user.full_name)} • ${escapeHTML(user.user_type)}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              ${renderLanguageSelector()}
+              <button onclick="switchAppTab('perfil')" class="hidden sm:flex items-center gap-2 bg-white/10 border border-gold/30 px-3 py-1.5 rounded-xl text-xs font-semibold">
+                <img src="${safeAvatar(user.avatar_url)}" class="w-6 h-6 rounded-full object-cover" />
+                <span>Meu Perfil</span>
+              </button>
+            </div>
+          </div>
+          <nav class="bg-navy-dark border-t border-gold/25">
+            <div class="max-w-6xl mx-auto px-2 flex overflow-x-auto tab-scroll">
+              ${tabs.map(tb => `
+                <button onclick="switchAppTab('${tb.id}')"
+                  class="flex-1 min-w-max px-4 py-3 text-xs font-bold flex items-center justify-center gap-1.5 border-b-2 transition ${
+                    AppState.activeAppTab === tb.id
+                      ? "border-gold text-gold bg-white/5"
+                      : "border-transparent text-stone-300 hover:text-white"
+                  }">
+                  <span>${tb.icon}</span><span>${tb.label}</span>
+                </button>
+              `).join("")}
+            </div>
+          </nav>
+        </header>
+
+        <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+          ${computeRenewalBadge(AppState.currentUser)}
+          ${AppState.activeAppTab === "comunidade" ? renderCommunityTab() : ""}
+          ${AppState.activeAppTab === "casos" ? renderCasesTab() : ""}
+          ${AppState.activeAppTab === "chat" ? renderChatTab() : ""}
+          ${AppState.activeAppTab === "pagamentos" ? renderPaymentsTab() : ""}
+          ${AppState.activeAppTab === "perfil" ? renderProfileTab() : ""}
+          ${AppState.activeAppTab === "definicoes" ? renderSettingsTab() : ""}
+        </main>
+      `;
+    }
+
+    function renderCommunityTab() {
+      const user = AppState.currentUser;
+      const hidePosts = hasPunishment(user, "no_view_posts");
+      const hidePhotos = hasPunishment(user, "no_view_photos");
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <aside class="lg:col-span-4 space-y-4">
+            <div class="bg-white rounded-3xl border overflow-hidden shadow-sm">
+              <div class="h-16 bg-gradient-to-r from-navy to-navy-light"></div>
+              <div class="px-5 pb-5 -mt-8 text-center">
+                <img src="${safeAvatar(user.avatar_url)}" class="w-16 h-16 rounded-full object-cover border-4 border-white mx-auto shadow" />
+                <h2 class="font-extrabold text-navy text-base mt-2">${escapeHTML(user.full_name)}</h2>
+                <p class="text-xs text-gold-dark font-bold">${escapeHTML(user.user_type)} • ${escapeHTML(user.legal_area)}</p>
+                <p class="text-xs text-slate-500 mt-2">${escapeHTML(user.bio || "")}</p>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl border p-4 shadow-sm space-y-2">
+              <h3 class="font-bold text-navy text-xs uppercase">Filtrar por Área</h3>
+              <div class="flex flex-wrap gap-1.5">
+                ${["Todas", ...LEGAL_AREAS].map(area => `
+                  <button onclick="AppState.communityFilter='${area}'; DataService.fetchCommunityPosts('${area}').then(p => { AppState.posts = p; render(); });"
+                    class="px-3 py-1.5 rounded-xl text-xs font-semibold ${AppState.communityFilter === area ? "bg-navy text-white" : "bg-slate-100 text-slate-700"}">
+                    ${area === "Todas" ? t("allAreas") : area}
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          </aside>
+
+          <section class="lg:col-span-8 space-y-5">
+            <div class="bg-white rounded-3xl border p-5 shadow-sm">
+              <h3 class="font-extrabold text-navy text-sm mb-3">Nova Publicação na Comunidade</h3>
+              <form onsubmit="handleNewPostSubmit(event)" class="space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                  <select id="postArea" class="px-3 py-2 rounded-xl border text-xs font-semibold bg-white">
+                    ${LEGAL_AREAS.map(a => `<option value="${a}" ${user.legal_area === a ? "selected" : ""}>${a}</option>`).join("")}
+                  </select>
+                  <select id="postMediaType" class="px-3 py-2 rounded-xl border text-xs font-semibold bg-white">
+                    <option value="none">Apenas Texto</option>
+                    <option value="image">Texto + Foto</option>
+                    <option value="video">Texto + Vídeo</option>
+                  </select>
+                </div>
+                <textarea id="postContent" rows="3" required placeholder="Partilhe informação jurídica ou dúvidas..." class="w-full p-3 rounded-2xl border text-sm"></textarea>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <input id="postMediaFile" type="file" accept="image/*,video/*" class="text-xs" />
+                  <label class="text-xs flex items-center gap-1.5"><input id="postShowProfile" type="checkbox" checked /> Exibir no perfil</label>
+                </div>
+                <div class="flex justify-end">
+                  <button type="submit" class="px-5 py-2.5 rounded-xl bg-navy text-white text-xs font-bold">${t("publish")}</button>
+                </div>
+              </form>
+            </div>
+
+            ${hidePosts ? `<div class="bg-amber-50 border border-amber-300 p-4 rounded-2xl text-xs text-amber-900">A visualização de publicações está restrita na sua conta.</div>` : AppState.posts.map(post => {
+              const likes = (post.reactions || []).filter(r => r.reaction_type === "like");
+              const dislikes = (post.reactions || []).filter(r => r.reaction_type === "dislike");
+              const isAuthor = post.author_id === user.id;
+
+              return `
+                <article class="bg-white rounded-3xl border p-5 shadow-sm space-y-3">
+                  <div class="flex items-start justify-between">
+                    <div class="flex items-center gap-3">
+                      <button type="button" onclick="openCommunityUserProfile('${escapeHTML(post.author_id)}')" aria-label="Ver perfil de ${escapeHTML(post.author?.full_name || 'utente')}" class="shrink-0">
+                        <img src="${safeAvatar(post.author?.avatar_url)}" alt="Fotografia de ${escapeHTML(post.author?.full_name || 'utente')}" class="w-10 h-10 rounded-full object-cover border border-gold" />
+                      </button>
+                      <div class="min-w-0">
+                        <button type="button" onclick="openCommunityUserProfile('${escapeHTML(post.author_id)}')" class="font-bold text-navy text-sm text-left hover:underline">${escapeHTML(post.author?.full_name || 'Utente')}</button>
+                        <p class="text-[11px] text-slate-500">${escapeHTML(post.author?.user_type)} • ${escapeHTML(post.legal_area)} • ${formatDate(post.created_at)}</p>
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      ${!isAuthor ? renderFollowButtonHtml(post.author_id, true) : ""}
+                      ${isAuthor ? `<button onclick="DataService.deletePost('${escapeHTML(post.id)}').then(async () => { AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter); render(); })" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">Eliminar</button>` : ""}
+                      <button onclick="DataService.reportPost('${escapeHTML(post.id)}').then(() => showToast('Denúncia registada.', 'warning'))" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 text-xs font-semibold">${t("report")}</button>
+                    </div>
+                  </div>
+                  <p class="text-sm text-slate-800 whitespace-pre-line">${escapeHTML(post.content)}</p>
+                  ${!hidePhotos && post.media_type === "image" && post.media_url ? `<img src="${escapeHTML(post.media_url)}" class="w-full max-h-80 object-cover rounded-2xl" />` : ""}
+                  ${!hidePhotos && post.media_type === "video" && post.media_url ? `<video src="${escapeHTML(post.media_url)}" controls class="w-full max-h-80 rounded-2xl bg-black"></video>` : ""}
+                  <div class="pt-2 border-t flex flex-wrap gap-2">
+                    <button onclick="DataService.togglePostReaction('${escapeHTML(post.id)}', '${escapeHTML(user.id)}', 'like').then(async () => { AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter); render(); })" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-navy hover:text-white text-xs font-bold">
+                      👍 ${t("like")} (${likes.length})
+                    </button>
+                    <button onclick="DataService.togglePostReaction('${escapeHTML(post.id)}', '${escapeHTML(user.id)}', 'dislike').then(async () => { AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter); render(); })" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-700 hover:text-white text-xs font-bold">
+                      👎 ${t("dislike")} (${dislikes.length})
+                    </button>
+                  </div>
+                  <div class="bg-slate-50 rounded-2xl p-3 space-y-2">
+                    ${(post.comments || []).map(c => `
+                      <div class="text-xs bg-white p-2 rounded-xl border">
+                        <strong class="text-navy">${escapeHTML(c.author?.full_name)}:</strong> ${escapeHTML(c.content)}
+                      </div>
+                    `).join("")}
+                    <form onsubmit="event.preventDefault(); const inp = document.getElementById('cInp_${escapeHTML(post.id)}'); DataService.addComment('${escapeHTML(post.id)}', '${escapeHTML(user.id)}', inp.value).then(async () => { AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter); render(); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="flex gap-2">
+                      <input id="cInp_${escapeHTML(post.id)}" type="text" required placeholder="Escreva um comentário..." class="flex-1 px-3 py-2 rounded-xl border text-xs bg-white" />
+                      <button type="submit" class="px-3.5 py-2 rounded-xl bg-navy text-white text-xs font-bold">Enviar</button>
+                    </form>
+                  </div>
+                </article>
+              `;
+            }).join("")}
+          </section>
+        </div>
+      `;
+    }
+
+    async function openCommunityUserProfile(profileId) {
+      try {
+        if (!profileId) return showToast("Perfil não identificado.", "error");
+        let profile = AppState.profiles.find(p => p.id === profileId);
+        if (!profile) {
+          const { data, error } = await sb.from("profiles").select("*").eq("id", profileId).single();
+          if (error) throw error;
+          profile = data;
+        }
+        if (!profile) return showToast("Perfil não encontrado.", "error");
+
+        const { data: profilePosts, error: postsError } = await sb
+          .from("community_posts")
+          .select("*")
+          .eq("author_id", profileId)
+          .eq("show_on_profile", true)
+          .order("created_at", { ascending: false });
+        if (postsError) throw postsError;
+
+        const postsHtml = (profilePosts || []).map(post => `
+          <article class="rounded-xl border p-3 text-left space-y-2">
+            <p class="text-sm text-slate-800 whitespace-pre-line">${escapeHTML(post.content || "")}</p>
+            ${post.media_type === "image" && post.media_url ? `<img src="${escapeHTML(post.media_url)}" alt="Publicação de ${escapeHTML(profile.full_name)}" class="w-full max-h-56 object-contain rounded-lg" />` : ""}
+            ${post.media_type === "video" && post.media_url ? `<video src="${escapeHTML(post.media_url)}" controls class="w-full max-h-56 rounded-lg"></video>` : ""}
+            <p class="text-[10px] text-slate-500">${escapeHTML(post.legal_area || "Área não indicada")} • ${formatDate(post.created_at)}</p>
+          </article>
+        `).join("") || `<p class="text-xs text-slate-500">Este utente ainda não tem publicações visíveis no perfil.</p>`;
+
+        openModal(`
+          <div class="space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <img src="${safeAvatar(profile.avatar_url)}" alt="Fotografia de ${escapeHTML(profile.full_name)}" class="w-16 h-16 rounded-full object-cover border-2 border-gold" />
+                <div class="min-w-0">
+                  <h3 class="font-extrabold text-navy text-lg">${escapeHTML(profile.full_name)}</h3>
+                  <p class="text-xs text-slate-500">${escapeHTML(profile.user_type || "Utente")} • ${escapeHTML(profile.legal_area || "Área não indicada")}</p>
+                </div>
+              </div>
+              <button type="button" onclick="closeModal()" aria-label="Fechar perfil" class="text-slate-500 font-bold">✕</button>
+            </div>
+            <p class="text-sm text-slate-700">${escapeHTML(profile.bio || "Sem descrição disponível.")}</p>
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div class="flex items-center gap-4 text-xs">
+                <span><strong id="profile-followers-count">${getFollowerCountForUser(profile.id)}</strong> ${escapeHTML(t("followers"))}</span>
+                <span><strong id="profile-following-count">${getFollowingCountForUser(profile.id)}</strong> ${escapeHTML(t("following"))}</span>
+              </div>
+              <div>${renderFollowButtonHtml(profile.id, false)}</div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" onclick="closeModal(); AppState.selectedChatPartnerId='${escapeHTML(profile.id)}'; switchAppTab('chat');" class="p-3 rounded-xl bg-navy text-white text-xs font-bold">💬 Conversar</button>
+              <button type="button" onclick="closeModal(); startWebRTCCall('voice', '${escapeHTML(profile.id)}')" class="p-3 rounded-xl bg-slate-100 text-navy text-xs font-bold">📞 Chamada de voz</button>
+            </div>
+            <div class="border-t pt-3 space-y-2">
+              <h4 class="font-bold text-navy text-sm">Publicações deste utente</h4>
+              <div class="max-h-64 overflow-y-auto space-y-2">${postsHtml}</div>
+            </div>
+          </div>
+        `);
+      } catch (err) {
+        showToast(formatFriendlyError(err, "Não foi possível abrir este perfil."), "error");
+      }
+    }
+
+    function openUserContactModal(profileId) {
+      const profile = AppState.profiles.find(p => p.id === profileId);
+      if (!profile) return showToast("Perfil não encontrado.", "error");
+      openModal(`
+        <div class="space-y-4 text-center">
+          <button type="button" onclick="closeModal()" class="float-right text-slate-500 font-bold">✕</button>
+          <img src="${safeAvatar(profile.avatar_url)}" alt="Fotografia de ${escapeHTML(profile.full_name)}" class="w-28 h-28 rounded-full object-cover border-4 border-gold mx-auto" />
+          <h3 class="font-extrabold text-navy text-lg">${escapeHTML(profile.full_name)}</h3>
+          <p class="text-xs text-slate-500">${escapeHTML(profile.user_type)} • ${escapeHTML(profile.legal_area || "Área não indicada")}</p>
+          <p class="text-sm text-slate-700">${escapeHTML(profile.bio || "Sem descrição disponível.")}</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="closeModal(); AppState.selectedChatPartnerId='${escapeHTML(profile.id)}'; switchAppTab('chat');" class="p-3 rounded-xl bg-navy text-white text-xs font-bold">💬 Conversar</button>
+            <button onclick="closeModal(); startWebRTCCall('voice', '${escapeHTML(profile.id)}')" class="p-3 rounded-xl bg-slate-100 text-navy text-xs font-bold">📞 Chamada de voz</button>
+            <button onclick="closeModal(); startWebRTCCall('video', '${escapeHTML(profile.id)}')" class="p-3 rounded-xl bg-slate-100 text-navy text-xs font-bold">📹 Videochamada</button>
+            ${AppState.currentUser?.user_type === "Constituinte" && profile.user_type === "Advogado" ? `<button onclick="closeModal(); startWebRTCCall('online', '${escapeHTML(profile.id)}')" class="p-3 rounded-xl bg-gold text-navy text-xs font-bold">⚖️ Consulta online</button>` : ""}
+          </div>
+        </div>
+      `);
+    }
+
+    function renderCasesTab() {
+      const user = AppState.currentUser;
+      const approvedLawyers = AppState.profiles.filter(p => p.user_type === "Advogado" && p.account_status === "Aprovado");
+      const q = AppState.userSearchQuery.trim().toLowerCase();
+      const visibleUsers = AppState.profiles
+        .filter(p => p.id !== user.id && (p.user_type === "Constituinte" || p.account_status === "Aprovado"))
+        .filter(p => !q || (p.full_name || "").toLowerCase().includes(q) || (p.legal_area || "").toLowerCase().includes(q) || (p.province || "").toLowerCase().includes(q));
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-5 bg-white rounded-3xl border p-5 shadow-sm space-y-3">
+            <h2 class="font-extrabold text-navy text-base">Utentes & Advogados</h2>
+            <input type="search" value="${escapeHTML(AppState.userSearchQuery)}" oninput="AppState.userSearchQuery=this.value; render();" placeholder="Pesquisar por nome, área ou província..." class="w-full px-3.5 py-2 rounded-xl border text-xs" />
+            <div class="divide-y max-h-96 overflow-y-auto">
+              ${visibleUsers.map(p => {
+                const avg = getAverageRating(p);
+                return `
+                  <div class="py-3 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <button type="button" onclick="openUserContactModal('${escapeHTML(p.id)}')" aria-label="Abrir perfil de ${escapeHTML(p.full_name)}"><img src="${safeAvatar(p.avatar_url)}" class="w-10 h-10 rounded-full object-cover border border-gold" /></button>
+                      <div>
+                        <p class="font-bold text-navy text-xs">${escapeHTML(p.full_name)}</p>
+                        <p class="text-[11px] text-slate-500">${escapeHTML(p.user_type)} ${p.user_type === "Advogado" ? "• <span class="text-emerald-700 font-bold">✓ Verificado</span>" : ""} • ${escapeHTML(p.legal_area)} ${p.consultation_price ? `• <span class="text-navy font-semibold">${Number(p.consultation_price).toLocaleString()} Kz</span>` : ""} ${avg ? `• <span class="text-amber-600 font-bold">${avg}</span>` : ""}</p>
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5 justify-end">
+                      <button onclick="openUserContactModal('${escapeHTML(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-white border text-navy text-xs font-bold">Perfil</button>
+                      <button onclick="AppState.selectedChatPartnerId='${escapeHTML(p.id)}'; switchAppTab('chat');" class="px-3 py-1.5 rounded-xl bg-navy text-white text-xs font-bold">Conversar</button>
+                      <button onclick="startWebRTCCall('voice', '${escapeHTML(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-100 text-navy text-xs font-bold">📞 Voz</button>
+                      <button onclick="startWebRTCCall('video', '${escapeHTML(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-100 text-navy text-xs font-bold">📹 Vídeo</button>
+                      ${user.user_type === "Constituinte" && p.user_type === "Advogado" ? `<button onclick="startWebRTCCall('online', '${escapeHTML(p.id)}')" class="px-2.5 py-1.5 rounded-xl bg-gold text-navy text-xs font-extrabold">⚖️ Consulta</button>` : ""}
+                    </div>
+                  </div>
+                `;
+              }).join("") || `<p class="text-xs text-slate-500 py-4">Nenhum utilizador encontrado.</p>`}
+            </div>
+          </div>
+
+          <div class="lg:col-span-7 space-y-5">
+            ${user.user_type === "Constituinte" ? `
+              <div class="bg-white rounded-3xl border p-5 shadow-sm space-y-3">
+                <h2 class="font-extrabold text-navy text-base">Publicar Caso Jurídico</h2>
+                <form onsubmit="event.preventDefault(); DataService.createLegalCase({ clientId: '${escapeHTML(user.id)}', legalArea: document.getElementById('caseArea').value, targetLawyerId: document.getElementById('caseLawyer').value, title: document.getElementById('caseTitle').value, description: document.getElementById('caseDesc').value }).then(async () => { AppState.cases = await DataService.fetchCases(AppState.currentUser); render(); showToast('Caso publicado!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+                  <div class="grid grid-cols-2 gap-3">
+                    <select id="caseArea" class="px-3 py-2 rounded-xl border text-xs bg-white">
+                      ${LEGAL_AREAS.map(a => `<option value="${a}">${a}</option>`).join("")}
+                    </select>
+                    <select id="caseLawyer" class="px-3 py-2 rounded-xl border text-xs bg-white">
+                      <option value="">Todos os Advogados da Área</option>
+                      ${approvedLawyers.map(l => `<option value="${escapeHTML(l.id)}">${escapeHTML(l.full_name)} (${escapeHTML(l.legal_area)})</option>`).join("")}
+                    </select>
+                  </div>
+                  <input id="caseTitle" type="text" required placeholder="Título do caso..." class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+                  <textarea id="caseDesc" rows="3" required placeholder="Descreva o caso..." class="w-full p-3 rounded-xl border text-sm"></textarea>
+                  <button type="submit" class="px-5 py-2.5 rounded-xl bg-navy text-white text-xs font-bold">Publicar Caso</button>
+                </form>
+              </div>
+            ` : ""}
+
+            <div class="bg-white rounded-3xl border p-5 shadow-sm space-y-3">
+              <h2 class="font-extrabold text-navy text-base">Casos Jurídicos</h2>
+              ${AppState.cases.map(c => `
+                <div class="p-4 rounded-2xl border bg-slate-50 space-y-2">
+                  <div class="flex justify-between">
+                    <h3 class="font-bold text-navy text-sm">${escapeHTML(c.title)} (${escapeHTML(c.legal_area)})</h3>
+                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">${escapeHTML(c.status)}</span>
+                  </div>
+                  <p class="text-xs text-slate-700">${escapeHTML(c.description)}</p>
+                  ${(c.responses || []).map(r => `
+                    <div class="p-2 rounded-xl bg-white border text-xs"><strong>${escapeHTML(r.lawyer?.full_name)}:</strong> ${escapeHTML(r.message)}</div>
+                  `).join("")}
+                  ${user.user_type === "Advogado" ? `
+                    <div class="flex gap-2 pt-2">
+                      <input id="rep_${escapeHTML(c.id)}" type="text" placeholder="Responder..." class="flex-1 px-3 py-1.5 rounded-xl border text-xs bg-white" />
+                      <button onclick="DataService.respondToCase('${escapeHTML(c.id)}', '${escapeHTML(user.id)}', '${escapeHTML(user.full_name)}', document.getElementById('rep_${escapeHTML(c.id)}').value, false).then(async () => { AppState.cases = await DataService.fetchCases(AppState.currentUser); render(); }).catch(e => showToast(formatFriendlyError(e), 'error'))" class="px-3 py-1.5 rounded-xl bg-navy text-white text-xs font-bold">Responder</button>
+                      <button onclick="DataService.respondToCase('${escapeHTML(c.id)}', '${escapeHTML(user.id)}', '${escapeHTML(user.full_name)}', '', true).then(async () => { AppState.cases = await DataService.fetchCases(AppState.currentUser); render(); showToast('Caso aceite!', 'success'); })" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold">Aceitar</button>
+                    </div>
+                  ` : ""}
+                </div>
+              `).join("") || `<p class="text-xs text-slate-500">Nenhum caso disponível nesta área.</p>`}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderChatTab() {
+      const user = AppState.currentUser;
+      const partners = AppState.profiles.filter(p => p.id !== user.id && (p.user_type === "Constituinte" || p.account_status === "Aprovado"));
+      const partner = partners.find(p => p.id === AppState.selectedChatPartnerId) || partners[0];
+      const themeClass = `chat-theme-${user.chat_theme || "default"}`;
+
+      return `
+        <div class="space-y-4">
+          <div class="bg-white rounded-2xl border p-3.5 flex items-center justify-between">
+            <span class="text-xs text-slate-600">Precisa falar com o Administrador <strong>Dom Soares</strong>?</span>
+            <button onclick="openMessageAdminModal()" class="px-4 py-2 rounded-xl bg-navy text-gold text-xs font-bold">${t("msgAdmin")}</button>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-4 bg-white rounded-3xl border p-4 space-y-2">
+              <h3 class="font-extrabold text-navy text-sm">Conversas Privadas</h3>
+              ${partners.map(p => `
+                <button onclick="AppState.selectedChatPartnerId='${escapeHTML(p.id)}'; DataService.fetchConversation('${escapeHTML(user.id)}', '${escapeHTML(p.id)}').then(m => { AppState.chatMessages = m; render(); });"
+                  class="w-full p-2.5 rounded-2xl flex items-center gap-3 text-left ${partner?.id === p.id ? "bg-navy text-white" : "hover:bg-slate-50 text-navy"}">
+                  <img src="${safeAvatar(p.avatar_url)}" class="w-10 h-10 rounded-full object-cover" />
+                  <div class="min-w-0">
+                    <p class="font-bold text-xs truncate">${escapeHTML(p.full_name)}</p>
+                    <p class="text-[11px] opacity-75 truncate">${escapeHTML(p.user_type)} • ${escapeHTML(p.legal_area)}</p>
+                  </div>
+                </button>
+              `).join("")}
+            </div>
+
+            <div class="lg:col-span-8 bg-white rounded-3xl border overflow-hidden flex flex-col">
+              ${partner ? `
+                <div class="p-4 bg-navy text-white flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2.5">
+                    <img src="${safeAvatar(partner.avatar_url)}" class="w-10 h-10 rounded-full object-cover border border-gold" />
+                    <div>
+                      <h4 class="font-bold text-sm">${escapeHTML(partner.full_name)}</h4>
+                      <p class="text-[11px] text-gold">${escapeHTML(partner.user_type)} • ${escapeHTML(partner.legal_area)}</p>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button onclick="startWebRTCCall('online', '${escapeHTML(partner.id)}')" class="px-2.5 py-1.5 rounded-xl bg-gold text-navy text-xs font-extrabold">${t("onlineConsult")}</button>
+                    <button onclick="startWebRTCCall('voice', '${escapeHTML(partner.id)}')" class="px-2.5 py-1.5 rounded-xl bg-white/15 text-white text-xs font-semibold">${t("voiceCall")}</button>
+                    <button onclick="startWebRTCCall('video', '${escapeHTML(partner.id)}')" class="px-2.5 py-1.5 rounded-xl bg-white/15 text-white text-xs font-semibold">${t("videoCall")}</button>
+                    <button onclick="openChatThemeModal()" class="px-2.5 py-1.5 rounded-xl bg-white/15 text-white text-xs font-semibold">${t("chatTheme")}</button>
+                    ${partner.user_type === "Advogado" && user.user_type === "Constituinte" ? `
+                      <button onclick="openRateLawyerModal('${escapeHTML(partner.id)}', '${escapeHTML(partner.full_name)}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">${t("rateLawyer")}</button>
+                    ` : ""}
+                  </div>
+                </div>
+
+                <div class="p-4 h-80 overflow-y-auto space-y-2.5 ${themeClass}">
+                  ${AppState.chatMessages.map(m => {
+                    const isMine = m.sender_id === user.id;
+                    return `
+                      <div class="flex ${isMine ? "justify-end" : "justify-start"}">
+                        <div class="max-w-xs sm:max-w-md px-3.5 py-2.5 rounded-2xl text-xs ${isMine ? "bg-navy text-white" : "bg-white text-slate-800 border"}">
+                          <p>${escapeHTML(m.content)}</p>
+                          ${m.file_url && (m.message_type === "audio" || m.message_type === "voice") ? `<audio controls preload="none" src="${escapeHTML(m.file_url)}" class="max-w-full mt-2"></audio>` : ""}
+                          ${m.file_url && m.message_type === "image" ? `<a href="${escapeHTML(m.file_url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHTML(m.file_url)}" alt="Imagem recebida" class="max-w-full max-h-48 rounded-lg mt-2 object-contain" /></a>` : ""}
+                          ${m.file_url && m.message_type !== "audio" && m.message_type !== "voice" && m.message_type !== "image" ? `<a href="${escapeHTML(m.file_url)}" target="_blank" rel="noopener noreferrer" class="underline block mt-1 text-[11px]">📎 Abrir ${m.message_type === "document" ? "Documento" : "Anexo"}</a>` : ""}
+                          <span class="block text-[10px] mt-1 opacity-70 text-right">${formatDate(m.created_at)}</span>
+                        </div>
+                      </div>
+                    `;
+                  }).join("") || `<p class="text-center text-xs text-slate-400 py-8">Inicie a conversa abaixo.</p>`}
+                </div>
+
+                <form onsubmit="handleChatSend(event, '${escapeHTML(partner.id)}')" class="p-3 bg-slate-50 border-t space-y-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <label class="px-3 py-2 rounded-xl bg-white border text-navy text-xs font-bold cursor-pointer">🖼️ Foto
+                      <input id="chatImageInput" type="file" accept="image/*" class="hidden" onchange="handleChatAttachment('${escapeHTML(partner.id)}', 'image', 'chatImageInput')" />
+                    </label>
+                    <label class="px-3 py-2 rounded-xl bg-white border text-navy text-xs font-bold cursor-pointer">📄 Documento
+                      <input id="chatDocumentInput" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.ppt,.pptx" class="hidden" onchange="handleChatAttachment('${escapeHTML(partner.id)}', 'document', 'chatDocumentInput')" />
+                    </label>
+                    <label class="px-3 py-2 rounded-xl bg-white border text-navy text-xs font-bold cursor-pointer">🎵 Anexar áudio
+                      <input id="chatAudioInput" type="file" accept="audio/*" class="hidden" onchange="handleChatAttachment('${escapeHTML(partner.id)}', 'audio', 'chatAudioInput')" />
+                    </label>
+                    <button id="chatRecordAudioButton" type="button" onclick="toggleChatAudioRecording('${escapeHTML(partner.id)}')" class="px-3 py-2 rounded-xl bg-rose-700 text-white text-xs font-bold">🎙️ Gravar áudio</button>
+                  </div>
+                  <div class="flex gap-2">
+                    <input id="chatTextInput" type="text" placeholder="Escreva a sua mensagem..." class="flex-1 px-4 py-2.5 rounded-xl border text-sm bg-white" />
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-navy text-white text-xs font-bold">Enviar</button>
+                  </div>
+                </form>
+              ` : `<p class="p-8 text-center text-xs text-slate-500">Nenhum contacto disponível.</p>`}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPaymentsTab() {
+      const user = AppState.currentUser;
+      const approvedLawyers = AppState.profiles.filter(p => p.user_type === "Advogado" && p.account_status === "Aprovado");
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-6 bg-white rounded-3xl border p-6 shadow-sm space-y-4">
+            <h2 class="font-extrabold text-navy text-lg">Taxas & Comprovativos de Advogados</h2>
+            ${user.user_type === "Constituinte" ? `
+              <form onsubmit="handleReceiptSubmit(event)" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-bold mb-1">Advogado Destinatário *</label>
+                  <select id="receiptTargetLawyer" required class="w-full px-3.5 py-2.5 rounded-xl border text-sm bg-white">
+                    ${approvedLawyers.map(l => `<option value="${escapeHTML(l.id)}">${escapeHTML(l.full_name)} (${Number(l.consultation_price || 0).toLocaleString()} Kz)</option>`).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">Valor Bruto da Consulta (Kz) *</label>
+                  <input id="receiptAmount" type="number" min="500" required oninput="updateLiveCommissionPreview(this.value)" placeholder="Ex: 15000" class="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
+                </div>
+                <div id="commissionPreviewBox"></div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">Comprovativo (Foto ou PDF até 5 MB) *</label>
+                  <input id="receiptUploadFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required class="w-full text-xs" />
+                </div>
+                <button type="submit" class="w-full py-3 rounded-2xl bg-navy text-white font-bold text-sm">Enviar Comprovativo ao Advogado</button>
+              </form>
+            ` : `
+              <form onsubmit="handleReceiptSubmit(event)" class="space-y-3.5">
+                <input type="text" readonly value="Destinatário: Administrador Dom Soares" class="w-full px-3.5 py-2.5 rounded-xl border bg-slate-100 text-sm font-bold text-navy" />
+                <select id="receiptAdminCategory" class="w-full px-3.5 py-2.5 rounded-xl border text-sm bg-white">
+                  <option value="Taxa de Renovação Trimestral (3 meses) - 3.000 Kz">Taxa de Renovação Trimestral (3 meses) - 3.000 Kz</option>
+                  <option value="Taxa de Renovação (3 em 3 meses de calendário) - 3.000 Kz">Taxa de Renovação (3 em 3 meses de calendário) - 3.000 Kz</option>
+                  <option value="Taxa de Inscrição - 2.000 Kz">Taxa de Inscrição - 2.000 Kz</option>
+                </select>
+                <input id="receiptAmount" type="number" min="100" required placeholder="Valor transferido (Kz) *" class="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
+                <input id="receiptUploadFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required class="w-full text-xs" />
+                <button type="submit" class="w-full py-3 rounded-2xl bg-navy text-white font-bold text-sm">Enviar ao Administrador</button>
+              </form>
+            `}
+          </div>
+
+          <div class="lg:col-span-6 space-y-5">
+            <div class="bg-white rounded-3xl border p-6 shadow-sm space-y-3">
+              <h3 class="font-extrabold text-navy text-base">Coordenadas Bancárias</h3>
+              ${user.user_type === "Constituinte" ? approvedLawyers.map(l => `
+                <div class="p-3 rounded-xl bg-slate-50 border text-xs">
+                  <p class="font-bold text-navy">${escapeHTML(l.full_name)} • ${Number(l.consultation_price || 0).toLocaleString()} Kz</p>
+                  <p class="font-mono">IBAN: ${escapeHTML(l.iban)}</p>
+                </div>
+              `).join("") : `
+                <div class="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-1">
+                  <p><strong>Titular:</strong> ${escapeHTML(APP_CONFIG.BANK_DETAILS.holder)}</p>
+                  <p><strong>IBAN:</strong> <code>${escapeHTML(APP_CONFIG.BANK_DETAILS.iban)}</code></p>
+                  <p><strong>Banco Atlântico:</strong> <code>${escapeHTML(APP_CONFIG.BANK_DETAILS.atlantico)}</code></p>
+                  <p class="pt-1 font-semibold text-navy">Regra Oficial: Constituintes livres (gratuitos) • Advogados: 2.000 Kz no cadastro e 3.000 Kz de 3 em 3 meses.</p>
+                </div>
+              `}
+            </div>
+
+            <div class="bg-white rounded-3xl border p-6 shadow-sm space-y-3">
+              <h3 class="font-extrabold text-navy text-base">Histórico de Comprovativos</h3>
+              ${AppState.receipts.map(r => `
+                <div class="p-3 rounded-xl border text-xs flex justify-between items-center">
+                  <div>
+                    <p class="font-bold text-navy">${escapeHTML(r.category)} (${Number(r.gross_amount || 0).toLocaleString()} Kz)</p>
+                    <p class="text-slate-500">Destinatário: Administrador • Ciclo: 3 em 3 meses de calendário</p>
+                  </div>
+                  <span class="px-2.5 py-1 rounded-full bg-slate-100 font-bold">${escapeHTML(r.status)}</span>
+                </div>
+              `).join("") || `<p class="text-xs text-slate-500">Sem comprovativos registados.</p>`}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderProfileTab() {
+      const user = AppState.currentUser;
+      return `
+        <div class="max-w-3xl mx-auto bg-white rounded-3xl border overflow-hidden shadow-sm">
+          <div class="h-24 bg-gradient-to-r from-navy to-navy-light"></div>
+          <div class="px-6 pb-6 -mt-12 space-y-4">
+            <div class="flex flex-wrap items-end justify-between gap-4">
+              <img src="${safeAvatar(user.avatar_url)}" class="w-24 h-24 rounded-full object-cover border-4 border-white shadow" />
+              <div class="flex flex-wrap gap-2">
+                <button onclick="openPhotoUpdateModal()" class="px-3 py-2 rounded-xl bg-slate-100 text-navy text-xs font-bold">📷 Trocar Foto (24h)</button>
+                <button onclick="openNameUpdateModal()" class="px-3 py-2 rounded-xl bg-slate-100 text-navy text-xs font-bold">✏️ Mudar Nome (6 meses)</button>
+                <button onclick="openEmailUpdateModal()" class="px-3 py-2 rounded-xl bg-slate-100 text-navy text-xs font-bold">✉️ Mudar Email</button>
+              </div>
+            </div>
+            <div>
+              <h2 class="text-xl font-extrabold text-navy">${escapeHTML(user.full_name)}</h2>
+              <p class="text-xs font-bold text-gold-dark">${escapeHTML(user.user_type)} • ${escapeHTML(user.legal_area)}</p>
+              <div class="flex items-center gap-4 mt-2 text-xs text-slate-700">
+                <span><strong>${(AppState.followerIds || []).length}</strong> ${escapeHTML(t("followers"))}</span>
+                <span><strong>${(AppState.followingIds || []).length}</strong> ${escapeHTML(t("following"))}</span>
+              </div>
+              <p class="text-sm text-slate-700 mt-2">${escapeHTML(user.bio || "")}</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSettingsTab() {
+      return `
+        <div class="max-w-2xl mx-auto bg-white rounded-3xl border p-6 shadow-sm space-y-4">
+          <h2 class="text-xl font-extrabold text-navy border-b pb-3">${t("settings")}</h2>
+          <button onclick="openPhotoUpdateModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>📷 Trocar Foto de Perfil (24 horas)</span><span>→</span></button>
+          <button onclick="openNameUpdateModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>✏️ Mudar Nome (6 meses)</span><span>→</span></button>
+          <button onclick="openEmailUpdateModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>✉️ Alterar Email</span><span>→</span></button>
+          <button onclick="openPasswordUpdateModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>🔑 Alterar Palavra-passe</span><span>→</span></button>
+          <button onclick="openChatThemeModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>🎨 Tema de Conversa</span><span>→</span></button>
+          <button onclick="openMessageAdminModal()" class="w-full p-3.5 rounded-2xl bg-slate-50 text-left text-sm font-semibold text-navy flex justify-between"><span>🛡️ Falar com o Administrador</span><span>→</span></button>
+          <button onclick="logout()" class="w-full py-3.5 rounded-2xl bg-rose-700 text-white font-extrabold text-sm">${t("logout")}</button>
+        </div>
+      `;
+    }
+
+    /* ---------------- MODAIS DE DEFINIÇÕES E INTERAÇÃO ---------------- */
+    function openPhotoUpdateModal() {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Trocar Foto de Perfil (Regra: 24h)</h3>
+          <form onsubmit="event.preventDefault(); DataService.updateAvatar(AppState.currentUser, document.getElementById('upAvatar').files[0]).then(p => { AppState.currentUser = p; closeModal(); render(); showToast('Foto atualizada!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'warning'));" class="space-y-3">
+            <input id="upAvatar" type="file" accept="image/jpeg,image/png,image/webp" required class="w-full text-xs" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Guardar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openNameUpdateModal() {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Mudar Nome (Regra: 6 meses)</h3>
+          <form onsubmit="event.preventDefault(); DataService.updateFullName(AppState.currentUser, document.getElementById('upName').value).then(p => { AppState.currentUser = p; closeModal(); render(); showToast('Nome atualizado!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'warning'));" class="space-y-3">
+            <input id="upName" type="text" required value="${escapeHTML(AppState.currentUser.full_name)}" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Confirmar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openEmailUpdateModal() {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Alterar Email</h3>
+          <form onsubmit="event.preventDefault(); DataService.updateEmail(AppState.currentUser, document.getElementById('upEmail').value).then(p => { AppState.currentUser = p; closeModal(); render(); showToast('Email atualizado!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+            <input id="upEmail" type="email" required value="${escapeHTML(AppState.currentUser.email)}" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Atualizar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openPasswordUpdateModal() {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Alterar Palavra-passe</h3>
+          <form onsubmit="event.preventDefault(); AuthService.updatePassword(document.getElementById('upPass').value).then(() => { closeModal(); showToast('Palavra-passe alterada!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+            <input id="upPass" type="password" minlength="6" required placeholder="Nova palavra-passe" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Guardar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openChatThemeModal() {
+      const themes = ["default", "navy", "gold", "dark"];
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Tema de Conversa</h3>
+          <div class="grid grid-cols-2 gap-3">
+            ${themes.map(th => `
+              <button onclick="DataService.updatePreferences(AppState.currentUser.id, { chat_theme: '${th}' }).then(p => { AppState.currentUser = p; closeModal(); render(); })"
+                class="p-3 rounded-xl border text-sm font-bold text-navy uppercase hover:border-gold">${th}</button>
+            `).join("")}
+          </div>
+        </div>
+      `);
+    }
+
+    function openRateLawyerModal(lawyerId, lawyerName) {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Avaliar ${escapeHTML(lawyerName)}</h3>
+          <form onsubmit="event.preventDefault(); DataService.submitLawyerReview({ lawyerId: '${escapeHTML(lawyerId)}', clientId: AppState.currentUser.id, rating: document.getElementById('revStars').value, comment: document.getElementById('revText').value }).then(async () => { AppState.profiles = await DataService.fetchAllProfiles(); closeModal(); render(); showToast('Avaliação registada!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+            <select id="revStars" class="w-full px-4 py-2.5 rounded-xl border font-bold">
+              <option value="5">★★★★★ (5)</option>
+              <option value="4">★★★★☆ (4)</option>
+              <option value="3">★★★☆☆ (3)</option>
+              <option value="2">★★☆☆☆ (2)</option>
+              <option value="1">★☆☆☆☆ (1)</option>
+            </select>
+            <textarea id="revText" rows="3" required placeholder="Comentário..." class="w-full p-3 rounded-xl border text-sm"></textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Enviar Avaliação</button>
+          </form>
+        </div>
+      `);
+    }
+
+    function openMessageAdminModal() {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="font-bold text-navy text-lg">Mensagem ao Administrador Dom Soares</h3>
+          <form onsubmit="event.preventDefault(); DataService.sendDirectMessageToAdmin(AppState.currentUser.id, AppState.currentUser.full_name, document.getElementById('admMsg').value).then(() => { closeModal(); showToast('Mensagem enviada ao Administrador!', 'success'); }).catch(e => showToast(formatFriendlyError(e), 'error'));" class="space-y-3">
+            <textarea id="admMsg" rows="4" required placeholder="Escreva a sua mensagem..." class="w-full p-3 rounded-xl border text-sm"></textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white font-bold text-sm">Enviar</button>
+          </form>
+        </div>
+      `);
+    }
+
+    /* ============================================================================
+       9. RENDERIZAÇÃO RAIZ E INICIALIZAÇÃO
+    ============================================================================ */
+    function render() {
+      const app = document.getElementById("app");
+      document.documentElement.dir = AppState.lang === "ar" ? "rtl" : "ltr";
+
+      if (AppState.currentUser && AppState.currentUser.role === "admin") {
+        app.innerHTML = renderAdminPanel();
+        return;
+      }
+
+      if (AppState.currentUser && AppState.activeView === "app") {
+        app.innerHTML = renderLoggedApp();
+        return;
+      }
+
+      switch (AppState.activeView) {
+        case "login":
+          app.innerHTML = renderLoginView();
+          break;
+        case "register_choice":
+          app.innerHTML = renderRegisterChoiceView();
+          break;
+        case "register_constituinte":
+          app.innerHTML = renderRegisterConstituinteView();
+          break;
+        case "register_advogado":
+          app.innerHTML = renderRegisterAdvogadoView();
+          break;
+        case "about":
+          app.innerHTML = renderSubPageWrapper(t("about"), INSTITUTIONAL_TEXTS.sobre);
+          break;
+        case "terms":
+          app.innerHTML = renderSubPageWrapper(t("terms"), INSTITUTIONAL_TEXTS.termos);
+          break;
+        case "privacy":
+          app.innerHTML = renderSubPageWrapper(t("privacy"), INSTITUTIONAL_TEXTS.privacidade);
+          break;
+        default:
+          app.innerHTML = renderHomeView();
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", async () => {
+      render();
+
+      if (!sb) {
+        showToast("Não foi possível carregar a biblioteca do Supabase. Verifique a Internet e tente novamente.", "error");
+        return;
+      }
+
+      if (
+        APP_CONFIG.SUPABASE_URL.includes("SEU-PROJETO") ||
+        APP_CONFIG.SUPABASE_ANON_KEY.includes("SUA-CHAVE")
+      ) {
+        showToast("Configure SUPABASE_URL e SUPABASE_ANON_KEY em APP_CONFIG para ligar ao Supabase.", "warning");
+        return;
+      }
+
+      const startupTask = (async () => {
+        try {
+          const authState = await AuthService.getCurrentSessionAndProfile();
+          if (authState && authState.profile) {
+            AppState.currentUser = authState.profile;
+            AppState.lang = authState.profile.preferred_lang || AppState.lang;
+            if (authState.profile.role === "admin") {
+              AppState.activeView = "admin";
+              await loadAdminData();
+            } else {
+              AppState.activeView = "app";
+              await loadLoggedUserData();
+            }
+            setupRealtimeSubscriptions();
+          }
+        } catch (e) {
+          console.error("Erro ao restaurar a sessão:", e);
+          showToast("Não foi possível restaurar a sessão. Pode iniciar sessão novamente.", "warning");
+        }
+        render();
+      })();
+
+      const startupResult = await Promise.race([
+        startupTask.then(() => "finished"),
+        new Promise(resolve => setTimeout(() => resolve("timeout"), 10000))
+      ]);
+
+      if (startupResult === "timeout") {
+        showToast("A ligação está a demorar. A página já está disponível; tente iniciar sessão.", "warning");
+      }
+    });
+  </script>
+</body>
+</html>
