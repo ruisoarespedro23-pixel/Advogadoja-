@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Advogado Já - Rede Jurídica de Angola</title>
+  <title>Advogado Já - Rede Jurídica Internacional (Moeda Oficial: Kwanza)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
@@ -131,6 +131,39 @@
 
     const LEGAL_AREAS = ["Família", "Trabalho", "Penal", "Imobiliário", "Comercial", "Civil"];
 
+    const DEFAULT_BOOKS = [
+      {
+        id: "default-constituicao-angola",
+        title: "Constituição da República de Angola",
+        author: "Assembleia Nacional de Angola",
+        category: "Constitucional",
+        description: "Lei fundamental da República de Angola, contendo os princípios fundamentais, direitos e deveres fundamentais, organização do poder político e demais disposições constitucionais.",
+        url: "https://governo.gov.ao/angola/constituicao",
+        is_official: true,
+        publisher_name: "Advogado Já (Acervo Oficial)",
+        created_at: "2026-01-01T00:00:00.000Z"
+      },
+      {
+        id: "default-dicionario-juridico",
+        title: "Dicionário Jurídico",
+        author: "Acervo Advogado Já",
+        category: "Referência",
+        description: "Guia prático de termos, conceitos e expressões jurídicas fundamentais utilizados na advocacia, tribunais e prática forense em Angola e no espaço lusófono.",
+        url: "",
+        is_official: true,
+        publisher_name: "Advogado Já (Acervo Oficial)",
+        created_at: "2026-01-01T00:00:00.000Z",
+        terms: [
+          { term: "Acórdão", def: "Decisão colegial proferida por um tribunal superior." },
+          { term: "Constituinte", def: "Pessoa física ou jurídica que contrata e constitui um advogado para a representar." },
+          { term: "Habeas Corpus", def: "Garantia constitucional destinada a proteger a liberdade de locomoção contra prisão ou detenção ilegal." },
+          { term: "Mandado", def: "Ordem escrita emanada por autoridade judicial ou administrativa." },
+          { term: "Petição Inicial", def: "Ato processual que inaugura a ação judicial, apresentando o pedido e os factos." },
+          { term: "Procuração Forense", def: "Documento através do qual o constituinte outorga poderes ao advogado para agir em seu nome." }
+        ]
+      }
+    ];
+
     const AppState = {
       lang: (() => {
         try { return localStorage.getItem("advogado_ja_lang") || "pt"; }
@@ -140,6 +173,11 @@
       activeAppTab: "comunidade",
       activeAdminTab: "users",
       communityFilter: "Todas",
+      newsFilter: "Todas",
+      newsItems: [],
+      newsLoading: false,
+      newsLastUpdated: null,
+      books: [],
       caseSearchQuery: "",
       userSearchQuery: "",
       currentUser: null,
@@ -179,6 +217,8 @@
         privacy: "Política de Privacidade",
         community: "Comunidade",
         casesSearch: "Casos & Pesquisa",
+        bookstore: "Livraria do Advogado Já",
+        news: "Notícias",
         chatOnline: "Chat & Consultas Online",
         payments: "Pagamentos & Comprovativos",
         profile: "Perfil",
@@ -200,8 +240,8 @@
         rateLawyer: "Avaliar Advogado",
         msgAdmin: "Mensagem ao Administrador",
         allAreas: "Todas",
-        welcomeSubtitle: "Conectando Constituintes e Advogados em toda Angola com ética, clareza e segurança.",
-        offerDemandBadge: "Oferta & Procura Jurídica em Angola"
+        welcomeSubtitle: "Conectando Constituintes e Advogados em Angola e no mundo com ética, clareza e segurança. Pagamentos oficiais em Kwanza (AOA).",
+        offerDemandBadge: "Rede Jurídica Internacional • Pagamentos em Kwanza (AOA)"
       },
       en: {
         name: "English",
@@ -212,6 +252,8 @@
         privacy: "Privacy Policy",
         community: "Community",
         casesSearch: "Cases & Search",
+        bookstore: "Advogado Já Bookstore",
+        news: "News",
         chatOnline: "Chat & Online Consultations",
         payments: "Payments & Receipts",
         profile: "Profile",
@@ -245,6 +287,8 @@
         privacy: "Política de Privacidad",
         community: "Comunidad",
         casesSearch: "Casos y Búsqueda",
+        bookstore: "Librería de Advogado Já",
+        news: "Noticias",
         chatOnline: "Chat y Consultas Online",
         payments: "Pagos y Comprobantes",
         profile: "Perfil",
@@ -278,6 +322,8 @@
         privacy: "Politique de Confidentialité",
         community: "Communauté",
         casesSearch: "Dossiers & Recherche",
+        bookstore: "Librairie Advogado Já",
+        news: "Actualités",
         chatOnline: "Chat & Consultations en Ligne",
         payments: "Paiements & Reçus",
         profile: "Profil",
@@ -311,6 +357,8 @@
         privacy: "سياسة الخصوصية",
         community: "المجتمع",
         casesSearch: "القضايا والبحث",
+        bookstore: "مكتبة Advogado Já",
+        news: "الأخبار",
         chatOnline: "الدردشة والاستشارات عبر الإنترنت",
         payments: "المدفوعات والإيصالات",
         profile: "الملف الشخصي",
@@ -344,6 +392,8 @@
         privacy: "隐私政策",
         community: "社区",
         casesSearch: "案件与搜索",
+        bookstore: "Advogado Já 书店",
+        news: "新闻",
         chatOnline: "聊天与在线咨询",
         payments: "付款与凭证",
         profile: "个人资料",
@@ -377,6 +427,8 @@
         privacy: "गोपनीयता नीति",
         community: "समुदाय",
         casesSearch: "मामले और खोज",
+        bookstore: "Advogado Já पुस्तकालय",
+        news: "समाचार",
         chatOnline: "चैट और ऑनलाइन परामर्श",
         payments: "भुगतान और रसीदें",
         profile: "प्रोफ़ाइल",
@@ -410,6 +462,8 @@
         privacy: "Политика конфиденциальности",
         community: "Сообщество",
         casesSearch: "Дела и Поиск",
+        bookstore: "Библиотека Advogado Já",
+        news: "Новости",
         chatOnline: "Чат и Онлайн-консультации",
         payments: "Платежи и Квитанции",
         profile: "Профиль",
@@ -434,9 +488,111 @@
         welcomeSubtitle: "Объединяем доверителей и адвокатов по всей Анголе на основе этики и безопасности.",
         offerDemandBadge: "Юридические услуги в Анголе"
       },
-      umb: { name: "Umbundu", follow: "Seguir", following: "A seguir", followers: "Seguidores" },
-      kmb: { name: "Kimbundu", follow: "Seguir", following: "A seguir", followers: "Seguidores" },
-      kik: { name: "Kikongo", follow: "Seguir", following: "A seguir", followers: "Seguidores" }
+      umb: {
+        name: "Umbundu",
+        login: "Okupita",
+        createAccount: "Okutunga ekonda",
+        about: "Kokolisila Advogado Já",
+        terms: "Ovitumino lovihandeleko",
+        privacy: "Ovipama viokuñuñila",
+        community: "Ocimunga",
+        casesSearch: "Ovihandeleko & Okusandiliya",
+        bookstore: "Onjo yalivulu ya Advogado Já",
+        news: "Ovasapulo",
+        chatOnline: "Okuyambela & Okuyandja onumbi",
+        payments: "Okufeta & Ovikanda",
+        profile: "Ocimbalukilo",
+        settings: "Okupongiya",
+        logout: "Okutunda",
+        publish: "Okutuma",
+        like: "Nda sola",
+        dislike: "Sanda sola",
+        comment: "Okupopya",
+        report: "Okulombwela",
+        share: "Okutambulisila",
+        follow: "Okukwama",
+        following: "Ndi li okukwama",
+        followers: "Vana va kwama",
+        onlineConsult: "Onumbi yokulivela",
+        voiceCall: "Okutelefoneka",
+        videoCall: "Okulimona",
+        chatTheme: "Ekovelo liokuyambela",
+        rateLawyer: "Okuteta onyimbo yomunongononi",
+        msgAdmin: "Esapulo ku Songo",
+        allAreas: "Ovionso",
+        welcomeSubtitle: "Okukwatanisa ovantu la vamanongononi vovihandeleko vo Angola.",
+        offerDemandBadge: "Ovihandeleko vo Angola"
+      },
+      kmb: {
+        name: "Kimbundu",
+        login: "Kukota",
+        createAccount: "Kubanga konda",
+        about: "Kuma Advogado Já",
+        terms: "Mijila ni mijilu",
+        privacy: "Mijila ya kubhaka",
+        community: "Kifuxi",
+        casesSearch: "Maka & Kusota",
+        bookstore: "Inzo ya mibulu ya Advogado Já",
+        news: "Misangu",
+        chatOnline: "Kuzwela & Kuzwela mu neti",
+        payments: "Kufuta & Mikanda",
+        profile: "Kifwa",
+        settings: "Kuyudika",
+        logout: "Kutunda",
+        publish: "Kutuma",
+        like: "Nga zola",
+        dislike: "Ki nga zolo",
+        comment: "Kuzwela",
+        report: "Kutangela",
+        share: "Kuwana",
+        follow: "Kukayela",
+        following: "Ngi mu kukayela",
+        followers: "Akayela",
+        onlineConsult: "Kusota ndunge mu neti",
+        voiceCall: "Kuxana ni dízui",
+        videoCall: "Kuxana ni video",
+        chatTheme: "Kifwa kia kuzwela",
+        rateLawyer: "Kutenda mu-advogado",
+        msgAdmin: "Njangalelu ku Mukuluntu",
+        allAreas: "Ose",
+        welcomeSubtitle: "Kukwata athu ni ma-advogado mu Angola yoso ni ufunu ni kuxikina.",
+        offerDemandBadge: "Maka ni Ndunge mu Angola"
+      },
+      kik: {
+        name: "Kikongo",
+        login: "Kota",
+        createAccount: "Sala konda",
+        about: "Mambu ma Advogado Já",
+        terms: "Minsiku ye mambu",
+        privacy: "Minsiku mia lundila",
+        community: "Kintwadi",
+        casesSearch: "Mambu & Kusosa",
+        bookstore: "Nzo a mikanda ya Advogado Já",
+        news: "Nsangu",
+        chatOnline: "Masolo & Malongi",
+        payments: "Futa & Mikanda",
+        profile: "Kifwanisu",
+        settings: "Yidika",
+        logout: "Basika",
+        publish: "Tula",
+        like: "Ni zolele",
+        dislike: "Ki zolele ko",
+        comment: "Vova",
+        report: "Tuba",
+        share: "Kabula",
+        follow: "Landa",
+        following: "Mu landa",
+        followers: "Balandi",
+        onlineConsult: "Malongi mu nzila ya neti",
+        voiceCall: "Boka mu ndinga",
+        videoCall: "Boka mu video",
+        chatTheme: "Mpila ya masolo",
+        rateLawyer: "Fimpisa mu-advogado",
+        msgAdmin: "Nsangu kwa Mfumu",
+        allAreas: "Nionso",
+        welcomeSubtitle: "Kuvukisa bantu ye ma-advogado mu Angola yonsono.",
+        offerDemandBadge: "Mambu ma Nzengo mu Angola"
+      }
     };
 
     const INSTITUTIONAL_TEXTS = {
@@ -761,6 +917,114 @@
     };
 
     /* ============================================================================
+       3C. LIVRARIA DO ADVOGADO JÁ & NOTÍCIAS AUTOMÁTICAS (ANGOLA & MUNDO)
+    ============================================================================ */
+    const BookService = {
+      async fetchBooks() {
+        let dbBooks = [];
+        if (sb) {
+          try {
+            const { data, error } = await sb
+              .from("library_books")
+              .select("*")
+              .order("is_official", { ascending: false })
+              .order("created_at", { ascending: false });
+            if (!error && Array.isArray(data)) {
+              dbBooks = data.map(row => ({
+                id: row.id,
+                title: row.title,
+                author: row.author_name || row.author || "Autor",
+                category: row.category || "doutrina",
+                description: row.summary || row.description || "",
+                url: row.file_url || row.url || "",
+                cover_url: row.cover_url || "",
+                is_official: Boolean(row.is_official),
+                publisher_name: row.is_official ? "Advogado Já (Acervo Oficial)" : "Utente",
+                created_at: row.created_at
+              }));
+            }
+          } catch (e) {}
+        }
+        const merged = [...DEFAULT_BOOKS, ...dbBooks];
+        const seen = new Set();
+        return merged.filter(b => {
+          const key = `${(b.title || "").toLowerCase()}|${b.is_official ? "1" : "0"}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      },
+      async publishBook({ title, authorName, category, summary, url, coverFile, pdfFile, publisher }) {
+        if (!sb) throw new Error("Supabase não ligado.");
+        const { data: { user } } = await sb.auth.getUser();
+        if (!user) throw new Error("Inicie sessão para publicar um livro.");
+
+        let coverUrl = "";
+        let fileUrl = (url || "").trim();
+
+        if (coverFile) {
+          const upCover = await StorageService.uploadFile("library-covers", user.id, coverFile);
+          coverUrl = upCover.url;
+        }
+        if (pdfFile) {
+          const upPdf = await StorageService.uploadFile("library-files", user.id, pdfFile);
+          fileUrl = upPdf.url;
+        }
+
+        const allowedCats = ["dicionario", "constituicao", "doutrina", "pratica", "outros"];
+        const mappedCat = allowedCats.includes((category || "").toLowerCase())
+          ? category.toLowerCase()
+          : (category === "Constitucional" ? "constituicao" : category === "Referência" ? "dicionario" : "doutrina");
+
+        const { data, error } = await sb
+          .from("library_books")
+          .insert({
+            title: title.trim(),
+            author_name: authorName.trim(),
+            author_id: user.id,
+            category: mappedCat,
+            summary: summary.trim(),
+            cover_url: coverUrl || null,
+            file_url: fileUrl || null,
+            is_official: false,
+            status: "pending"
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      }
+    };
+
+    const NewsService = {
+      async fetchAutomaticNews(category = "todas", force = false) {
+        const normCat = (category || "todas").toLowerCase();
+        const cacheKey = `news_feed_${normCat}`;
+        if (!force && typeof CacheService !== "undefined") {
+          const cached = CacheService.get(cacheKey);
+          if (cached) return cached;
+        }
+        if (!sb) return [];
+        const { data, error } = await sb.functions.invoke("news-feed", {
+          body: { category: normCat }
+        });
+        if (error) throw error;
+        const items = Array.isArray(data?.articles) ? data.articles.map((a, idx) => ({
+          id: a.link || `fn-${idx}`,
+          title: a.title || "Sem título",
+          link: a.link || "#",
+          source: a.source || "Notícias",
+          category: a.category || normCat,
+          pubDate: a.pubDate || new Date().toISOString(),
+          excerpt: a.excerpt || ""
+        })) : [];
+        if (items.length > 0 && typeof CacheService !== "undefined") {
+          CacheService.set(cacheKey, items, 10 * 60 * 1000);
+        }
+        return items;
+      }
+    };
+    /* ============================================================================
        4. STORAGE SUPABASE (COM COMPRESSÃO LEVE PARA TELEMÓVEL)
     ============================================================================ */
     const StorageService = {
@@ -910,7 +1174,7 @@
 
         if (profile.user_type === "Advogado") {
           const renewal = computeRenewalStatus(profile);
-          if (renewal.isSuspended) {
+          if (renewal.isSuspended && profile.account_status === "Suspenso") {
             await sb.auth.signOut();
             const err = new Error("Acesso suspenso: renovação trimestral (3.000 Kz) vencida ou pendente.");
             err.code = "NOT_APPROVED";
@@ -1604,12 +1868,13 @@
     ============================================================================ */
     async function loadLoggedUserData() {
       const user = AppState.currentUser;
-      const [profiles, posts, cases, receipts, followData] = await Promise.all([
+      const [profiles, posts, cases, receipts, followData, books] = await Promise.all([
         DataService.fetchAllProfiles(),
         DataService.fetchCommunityPosts(AppState.communityFilter),
         DataService.fetchCases(user),
         DataService.fetchUserReceipts(user.id),
-        FollowService.fetchFollowRelations(user.id)
+        FollowService.fetchFollowRelations(user.id),
+        BookService.fetchBooks()
       ]);
       AppState.profiles = profiles;
       AppState.posts = posts;
@@ -1617,6 +1882,7 @@
       AppState.receipts = receipts;
       AppState.followingIds = followData.followingIds || [];
       AppState.followerIds = followData.followerIds || [];
+      AppState.books = books || DEFAULT_BOOKS;
 
       const partners = profiles.filter(
         p => p.id !== user.id && (p.user_type === "Constituinte" || p.account_status === "Aprovado")
@@ -1862,6 +2128,16 @@
         if (tab === "casos") {
           AppState.cases = await DataService.fetchCases(AppState.currentUser);
         }
+        if (tab === "livraria") {
+          AppState.books = await BookService.fetchBooks();
+        }
+        if (tab === "noticias" && AppState.newsItems.length === 0) {
+          AppState.newsLoading = true;
+          render();
+          AppState.newsItems = await NewsService.fetchAutomaticNews(AppState.newsFilter || 'todas', false);
+          AppState.newsLastUpdated = new Date().toISOString();
+          AppState.newsLoading = false;
+        }
         if (tab === "pagamentos") {
           AppState.receipts = await DataService.fetchUserReceipts(AppState.currentUser.id);
         }
@@ -1872,6 +2148,7 @@
           );
         }
       } catch (err) {
+        AppState.newsLoading = false;
         showToast(formatFriendlyError(err, "Erro ao carregar separador."), "error");
       }
       render();
@@ -2094,6 +2371,70 @@
       });
     }
 
+    async function handlePublishBookSubmit(e) {
+      e.preventDefault();
+      const btn = e.submitter;
+      const runFn = async () => {
+        try {
+          await BookService.publishBook({
+            title: document.getElementById("bookTitle").value,
+            authorName: document.getElementById("bookAuthor").value,
+            category: document.getElementById("bookCategory").value,
+            summary: document.getElementById("bookDesc").value,
+            url: document.getElementById("bookUrl").value,
+            coverFile: document.getElementById("bookCoverFile")?.files?.[0] || null,
+            pdfFile: document.getElementById("bookPdfFile")?.files?.[0] || null,
+            publisher: AppState.currentUser
+          });
+          AppState.books = await BookService.fetchBooks();
+          render();
+          showToast("Livro submetido para moderação na Livraria do Advogado Já!", "success");
+        } catch (err) {
+          showToast(formatFriendlyError(err, "Erro ao publicar livro."), "error");
+        }
+      };
+      if (typeof runWithButtonLock === "function") {
+        await runWithButtonLock(btn, "A publicar...", runFn);
+      } else {
+        await runFn();
+      }
+    }
+    function openDictionaryModal() {
+      const dict = DEFAULT_BOOKS.find(b => b.id === "default-dicionario-juridico");
+      const termsHtml = (dict?.terms || []).map(item => `
+        <div class="p-3 rounded-xl bg-parchment border border-parchment-border">
+          <p class="font-bold text-navy text-sm">${escapeHTML(item.term)}</p>
+          <p class="text-xs text-slate-700 mt-1">${escapeHTML(item.def)}</p>
+        </div>
+      `).join("");
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between border-b pb-3">
+            <h3 class="font-bold text-navy text-lg">📖 Dicionário Jurídico</h3>
+            <button type="button" onclick="closeModal()" class="p-2 font-bold text-slate-500">✕</button>
+          </div>
+          <div class="space-y-2.5 max-h-[60vh] overflow-y-auto">${termsHtml}</div>
+          <button type="button" onclick="closeModal()" class="w-full py-2.5 rounded-xl bg-navy text-white text-xs font-bold">Fechar</button>
+        </div>
+      `);
+    }
+
+    async function refreshAutomaticNews(category = null) {
+      const target = category || AppState.newsFilter || "todas";
+      AppState.newsFilter = target;
+      AppState.newsLoading = true;
+      render();
+      try {
+        AppState.newsItems = await NewsService.fetchAutomaticNews(target, true);
+        AppState.newsLastUpdated = new Date().toISOString();
+        showToast("Notícias atualizadas!", "success");
+      } catch (e) {
+        showToast("Não foi possível atualizar as notícias agora.", "warning");
+      } finally {
+        AppState.newsLoading = false;
+        render();
+      }
+    }
     let chatAudioRecorder = null;
     let chatAudioChunks = [];
 
@@ -2211,7 +2552,7 @@
                   <h1 class="text-xl sm:text-2xl font-extrabold text-white">Advogado Já</h1>
                   <button onclick="openSecretAdminModal()" title="Acesso restrito" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-gold/25 border border-gold/40 text-xs flex items-center justify-center">🔐</button>
                 </div>
-                <p class="text-[11px] text-gold font-medium">Angola • Ordem, Justiça & Defesa</p>
+                <p class="text-[11px] text-gold font-medium">Angola & Mundo • Pagamentos em Kwanza (AOA)</p>
               </div>
             </div>
             <div>${renderLanguageSelector()}</div>
@@ -2225,7 +2566,7 @@
                 ${t("offerDemandBadge")}
               </span>
               <h2 class="text-3xl sm:text-4xl font-extrabold text-navy-dark leading-tight">
-                A ligação direta entre <span class="text-navy">Constituintes</span> e <span class="text-gold-dark">Advogados</span> em Angola.
+                A ligação direta entre <span class="text-navy">Constituintes</span> e <span class="text-gold-dark">Advogados</span> — em Angola e no mundo, com liquidação em <span class="text-navy">Kwanza (AOA)</span>.
               </h2>
               <p class="text-slate-700 text-base leading-relaxed">${t("welcomeSubtitle")}</p>
               <div class="grid grid-cols-3 gap-3 pt-2">
@@ -2240,6 +2581,10 @@
                 <div class="bg-white p-3.5 rounded-2xl border border-parchment-border shadow-sm">
                   <p class="text-xs text-slate-500">Ciclo</p>
                   <p class="font-bold text-navy text-sm mt-0.5">Renovação 3M</p>
+                </div>
+                <div class="col-span-3 bg-amber-50/90 border border-gold/50 rounded-2xl p-3 text-xs text-navy flex flex-wrap items-center justify-between gap-2">
+                  <span><strong>Moeda oficial:</strong> Kwanza (AOA) para taxas e consultas.</span>
+                  <span><strong>Confiança:</strong> Advogados sujeitos a verificação documental e avaliação pública.</span>
                 </div>
               </div>
             </div>
@@ -2359,6 +2704,7 @@
           <select id="cArea" required class="w-full px-4 py-2.5 rounded-xl border text-sm bg-white">
             ${LEGAL_AREAS.map(a => `<option value="${a}">${a}</option>`).join("")}
           </select>
+          <input id="cCountry" type="text" placeholder="País / Jurisdição (ex.: Angola, Portugal, Brasil)" class="w-full px-4 py-2.5 rounded-xl border text-sm" />
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">Foto de Perfil (Obrigatória • JPG/PNG/WebP até 2 MB) *</label>
             <input id="cPhoto" type="file" accept="image/jpeg,image/png,image/webp" required class="w-full text-xs" />
@@ -2621,7 +2967,7 @@
         <div class="space-y-3 text-xs">
           <div class="flex justify-between items-center border-b pb-2">
             <div class="flex items-center gap-2.5">
-              <a href="${escapeHTML(user?.avatar_url || safeAvatar(user?.avatar_url))}" target="_blank" rel="noopener noreferrer"><img src="${safeAvatar(user?.avatar_url)}" class="w-16 h-16 rounded-full object-cover border-2 border-gold" /></a>
+              <a href="${safeAvatar(user?.avatar_url)}" target="_blank" rel="noopener noreferrer"><img src="${safeAvatar(user?.avatar_url)}" class="w-16 h-16 rounded-full object-cover border-2 border-gold" /></a>
               <div>
                 <h3 class="font-bold text-navy text-base">${escapeHTML(user?.full_name || "Utilizador")}</h3>
                 <p class="text-slate-500">${escapeHTML(user?.user_type || "")} • Estado: <strong>${escapeHTML(user?.account_status || "")}</strong></p>
@@ -2708,6 +3054,8 @@
       const tabs = [
         { id: "comunidade", label: t("community"), icon: "🏛️" },
         { id: "casos", label: t("casesSearch"), icon: "📁" },
+        { id: "livraria", label: t("bookstore"), icon: "📚" },
+        { id: "noticias", label: t("news"), icon: "📰" },
         { id: "chat", label: t("chatOnline"), icon: "💬" },
         { id: "pagamentos", label: t("payments"), icon: "💳" },
         { id: "perfil", label: t("profile"), icon: "👤" },
@@ -2752,11 +3100,131 @@
           ${computeRenewalBadge(AppState.currentUser)}
           ${AppState.activeAppTab === "comunidade" ? renderCommunityTab() : ""}
           ${AppState.activeAppTab === "casos" ? renderCasesTab() : ""}
+          ${AppState.activeAppTab === "livraria" ? renderBookstoreTab() : ""}
+          ${AppState.activeAppTab === "noticias" ? renderNewsTab() : ""}
           ${AppState.activeAppTab === "chat" ? renderChatTab() : ""}
           ${AppState.activeAppTab === "pagamentos" ? renderPaymentsTab() : ""}
           ${AppState.activeAppTab === "perfil" ? renderProfileTab() : ""}
           ${AppState.activeAppTab === "definicoes" ? renderSettingsTab() : ""}
         </main>
+      `;
+    }
+
+    function renderBookstoreTab() {
+      const books = AppState.books && AppState.books.length ? AppState.books : DEFAULT_BOOKS;
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <aside class="lg:col-span-4 space-y-4">
+            <div class="bg-white rounded-3xl border p-5 shadow-sm space-y-3">
+              <h2 class="font-extrabold text-navy text-lg">📚 ${escapeHTML(t("bookstore"))}</h2>
+              <p class="text-xs text-slate-600">Publique livros, manuais, artigos ou referências jurídicas para partilhar com a comunidade do Advogado Já.</p>
+              <form onsubmit="handlePublishBookSubmit(event)" class="space-y-3 pt-2">
+                <input id="bookTitle" type="text" required placeholder="Título do livro *" class="w-full px-3.5 py-2.5 rounded-xl border text-xs" />
+                <input id="bookAuthor" type="text" required placeholder="Autor(a) *" class="w-full px-3.5 py-2.5 rounded-xl border text-xs" />
+                <select id="bookCategory" class="w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white">
+                  <option value="Constitucional">Constitucional</option>
+                  <option value="Referência">Referência / Dicionário</option>
+                  ${LEGAL_AREAS.map(a => `<option value="${a}">${a}</option>`).join("")}
+                </select>
+                <textarea id="bookDesc" rows="3" required placeholder="Resumo ou sinopse do livro *" class="w-full p-3 rounded-xl border text-xs"></textarea>
+                <div>
+                  <label class="block text-[11px] font-bold text-slate-700 mb-1">Capa do livro (opcional)</label>
+                  <input id="bookCoverFile" type="file" accept="image/jpeg,image/png,image/webp" class="w-full text-xs" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-bold text-slate-700 mb-1">Ficheiro PDF/EPUB (opcional)</label>
+                  <input id="bookPdfFile" type="file" accept=".pdf,.epub" class="w-full text-xs" />
+                </div>
+                <input id="bookUrl" type="url" placeholder="Ou link para leitura/download (opcional)" class="w-full px-3.5 py-2.5 rounded-xl border text-xs" />
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-navy text-white text-xs font-bold">${escapeHTML(t("publish"))}</button>
+              </form>
+            </div>
+          </aside>
+
+          <section class="lg:col-span-8 space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              ${books.map(book => `
+                <article class="bg-white rounded-3xl border p-5 shadow-sm flex flex-col justify-between space-y-3 ${book.is_official ? "border-gold/70 bg-parchment/40" : ""}">
+                  <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${book.is_official ? "bg-gold text-navy" : "bg-navy/10 text-navy"}">${escapeHTML(book.category || "Direito")}</span>
+                      ${book.is_official ? `<span class="text-[10px] font-bold text-gold-dark">★ Oficial</span>` : ""}
+                    </div>
+                    <h3 class="font-extrabold text-navy text-base">${escapeHTML(book.title)}</h3>
+                    <p class="text-xs font-semibold text-slate-600">Autor: ${escapeHTML(book.author)}</p>
+                    <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(book.description)}</p>
+                  </div>
+                  <div class="pt-3 border-t flex items-center justify-between gap-2">
+                    <span class="text-[10px] text-slate-500 truncate">${escapeHTML(book.publisher_name || "Utente")}</span>
+                    ${book.id === "default-dicionario-juridico"
+                      ? `<button type="button" onclick="openDictionaryModal()" class="px-3.5 py-1.5 rounded-xl bg-navy text-gold text-xs font-bold">Consultar</button>`
+                      : book.url
+                        ? `<a href="${escapeHTML(book.url)}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-xl bg-navy text-white text-xs font-bold">Ler / Abrir →</a>`
+                        : `<span class="text-[11px] font-semibold text-slate-400">Sem link</span>`
+                    }
+                  </div>
+                </article>
+              `).join("")}
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    function renderNewsTab() {
+      const filters = ["Todas", "Sociedade", "Justiça", "Economia"];
+      const filtered = (AppState.newsItems || []).filter(item =>
+        AppState.newsFilter === "Todas" || item.category === AppState.newsFilter
+      );
+
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-3xl border p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 class="font-extrabold text-navy text-xl">📰 ${escapeHTML(t("news"))} (Angola & Mundo)</h2>
+              <p class="text-xs text-slate-600 mt-1">Atualidades automáticas com os principais destaques nacionais e internacionais.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              ${filters.map(f => `
+                <button type="button" onclick="AppState.newsFilter='${f}'; render();"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    AppState.newsFilter === f ? "bg-navy text-gold border-navy" : "bg-parchment text-navy border-parchment-border hover:border-gold"
+                  }">${escapeHTML(f)}</button>
+              `).join("")}
+              <button type="button" onclick="refreshAutomaticNews()" class="px-3.5 py-1.5 rounded-xl bg-gold text-navy text-xs font-extrabold">↻ Atualizar</button>
+            </div>
+          </div>
+
+          ${AppState.newsLoading ? `
+            <div class="bg-white rounded-3xl border p-10 text-center text-sm font-bold text-navy">
+              A carregar notícias de Angola e do mundo...
+            </div>
+          ` : filtered.length === 0 ? `
+            <div class="bg-white rounded-3xl border p-8 text-center space-y-3">
+              <p class="text-sm text-slate-600">Ainda não foram carregadas notícias nesta categoria.</p>
+              <button type="button" onclick="refreshAutomaticNews()" class="px-5 py-2.5 rounded-xl bg-navy text-white text-xs font-bold">Carregar Notícias Agora</button>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              ${filtered.map(n => `
+                <article class="bg-white rounded-3xl border border-parchment-border p-5 shadow-sm flex flex-col justify-between space-y-3">
+                  <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-parchment text-gold-dark border border-gold/40">${escapeHTML(n.category)}</span>
+                      <span class="text-[10px] text-slate-500">${formatDate(n.pubDate)}</span>
+                    </div>
+                    <h3 class="font-bold text-navy text-sm leading-snug">${escapeHTML(n.title)}</h3>
+                    ${n.excerpt ? `<p class="text-xs text-slate-600 line-clamp-3">${escapeHTML(n.excerpt)}</p>` : ""}
+                  </div>
+                  <div class="pt-3 border-t flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-semibold text-slate-500 truncate">${escapeHTML(n.source)}</span>
+                    <a href="${escapeHTML(n.link)}" target="_blank" rel="noopener noreferrer" class="shrink-0 text-xs font-bold text-navy hover:text-gold-dark">Ler →</a>
+                  </div>
+                </article>
+              `).join("")}
+            </div>
+          `}
+        </div>
       `;
     }
 
@@ -2837,6 +3305,7 @@
                       ${!isAuthor ? renderFollowButtonHtml(post.author_id, true) : ""}
                       ${isAuthor ? `<button onclick="DataService.deletePost('${escapeHTML(post.id)}').then(async () => { AppState.posts = await DataService.fetchCommunityPosts(AppState.communityFilter); render(); })" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">Eliminar</button>` : ""}
                       <button onclick="DataService.reportPost('${escapeHTML(post.id)}').then(() => showToast('Denúncia registada.', 'warning'))" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 text-xs font-semibold">${t("report")}</button>
+                      <button type="button" onclick="navigator.clipboard?.writeText(window.location.href).then(() => showToast('Link copiado para partilhar!', 'success')).catch(() => showToast('Copie o URL da barra do navegador.', 'info'))" class="px-2.5 py-1 rounded-lg bg-parchment text-navy text-xs font-semibold">${t("share")}</button>
                     </div>
                   </div>
                   <p class="text-sm text-slate-800 whitespace-pre-line">${escapeHTML(post.content)}</p>
@@ -3136,7 +3605,7 @@
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div class="lg:col-span-6 bg-white rounded-3xl border p-6 shadow-sm space-y-4">
-            <h2 class="font-extrabold text-navy text-lg">Taxas & Comprovativos de Advogados</h2>
+            <h2 class="font-extrabold text-navy text-lg">Taxas & Comprovativos de Advogados (Moeda: Kwanza / AOA)</h2>
             ${user.user_type === "Constituinte" ? `
               <form onsubmit="handleReceiptSubmit(event)" class="space-y-3.5">
                 <div>
