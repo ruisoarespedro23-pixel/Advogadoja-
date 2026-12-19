@@ -4,10 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Advogado Já - Rede Jurídica Internacional (Moeda Oficial: Kwanza)</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script async src="https://cdn.tailwindcss.com"></script>
+  <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-    tailwind.config = {
+    window.tailwind = window.tailwind || {};
+    window.tailwind.config = {
       theme: {
         extend: {
           fontFamily: {
@@ -72,11 +73,7 @@
   <div id="incomingCallBanner" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 hidden max-w-md w-full px-4"></div>
 
   <!-- Raiz da Aplicação -->
-  <div id="app" class="flex-1 flex flex-col">
-    <div class="flex-1 flex items-center justify-center p-8 text-navy font-bold">
-      A iniciar ligação segura ao Advogado Já...
-    </div>
-  </div>
+  <div id="app" class="flex-1 flex flex-col"></div>
 
   <script>
     /* ============================================================================
@@ -119,15 +116,21 @@
     };
 
     let sb = null;
-    try {
+    function initializeSupabaseClient() {
+      if (sb) return true;
       if (window.supabase && typeof window.supabase.createClient === "function") {
-        sb = window.supabase.createClient(APP_CONFIG.SUPABASE_URL, APP_CONFIG.SUPABASE_ANON_KEY, {
-          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-        });
+        try {
+          sb = window.supabase.createClient(APP_CONFIG.SUPABASE_URL, APP_CONFIG.SUPABASE_ANON_KEY, {
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+          });
+          return true;
+        } catch (error) {
+          console.error("Erro ao inicializar o Supabase:", error);
+        }
       }
-    } catch (error) {
-      console.error("Erro ao inicializar o Supabase:", error);
+      return false;
     }
+    initializeSupabaseClient();
 
     const LEGAL_AREAS = ["Família", "Trabalho", "Penal", "Imobiliário", "Comercial", "Civil"];
 
@@ -3443,7 +3446,7 @@
                       <button type="button" onclick="openUserContactModal('${escapeHTML(p.id)}')" aria-label="Abrir perfil de ${escapeHTML(p.full_name)}"><img src="${safeAvatar(p.avatar_url)}" class="w-10 h-10 rounded-full object-cover border border-gold" /></button>
                       <div>
                         <p class="font-bold text-navy text-xs">${escapeHTML(p.full_name)}</p>
-                        <p class="text-[11px] text-slate-500">${escapeHTML(p.user_type)} ${p.user_type === "Advogado" ? "• <span class="text-emerald-700 font-bold">✓ Verificado</span>" : ""} • ${escapeHTML(p.legal_area)} ${p.consultation_price ? `• <span class="text-navy font-semibold">${Number(p.consultation_price).toLocaleString()} Kz</span>` : ""} ${avg ? `• <span class="text-amber-600 font-bold">${avg}</span>` : ""}</p>
+                        <p class="text-[11px] text-slate-500">${escapeHTML(p.user_type)} ${p.user_type === "Advogado" ? "• <span class='text-emerald-700 font-bold'>✓ Verificado</span>" : ""} • ${escapeHTML(p.legal_area)} ${p.consultation_price ? `• <span class='text-navy font-semibold'>${Number(p.consultation_price).toLocaleString()} Kz</span>` : ""} ${avg ? `• <span class='text-amber-600 font-bold'>${avg}</span>` : ""}</p>
                       </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5 justify-end">
@@ -3857,11 +3860,35 @@
       }
     }
 
-    window.addEventListener("DOMContentLoaded", async () => {
-      render();
+    function waitForSupabase(timeoutMs = 4000) {
+      if (initializeSupabaseClient()) {
+        return Promise.resolve(true);
+      }
 
-      if (!sb) {
-        showToast("Não foi possível carregar a biblioteca do Supabase. Verifique a Internet e tente novamente.", "error");
+      return new Promise(resolve => {
+        const startedAt = Date.now();
+        const checkInterval = setInterval(() => {
+          if (initializeSupabaseClient()) {
+            clearInterval(checkInterval);
+            clearTimeout(timeoutHandle);
+            resolve(true);
+          } else if (Date.now() - startedAt >= timeoutMs) {
+            clearInterval(checkInterval);
+            resolve(false);
+          }
+        }, 100);
+
+        const timeoutHandle = setTimeout(() => {
+          clearInterval(checkInterval);
+          resolve(false);
+        }, timeoutMs);
+      });
+    }
+
+    async function initializeAppInBackground() {
+      const supabaseReady = await waitForSupabase(4000);
+      if (!supabaseReady) {
+        showToast("A ligação está a demorar. Pode continuar a usar a página.", "warning");
         return;
       }
 
@@ -3897,12 +3924,20 @@
 
       const startupResult = await Promise.race([
         startupTask.then(() => "finished"),
-        new Promise(resolve => setTimeout(() => resolve("timeout"), 10000))
+        new Promise(resolve => setTimeout(() => resolve("timeout"), 5000))
       ]);
 
       if (startupResult === "timeout") {
-        showToast("A ligação está a demorar. A página já está disponível; tente iniciar sessão.", "warning");
+        showToast("A ligação está a demorar. Pode continuar a usar a página.", "warning");
       }
+    }
+
+    // Renderiza a interface imediatamente; o Supabase é carregado sem bloquear o ecrã.
+    render();
+    window.addEventListener("DOMContentLoaded", () => {
+      setTimeout(() => {
+        void initializeAppInBackground();
+      }, 0);
     });
   </script>
 </body>
